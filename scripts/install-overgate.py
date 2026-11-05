@@ -97,6 +97,45 @@ def beads_inventory(root):
         remote_state={'status':'unknown','R':None};reasons.append('remote beads-backup timed out')
     return {'remote':remote_state,'local':observed,'blocked':bool(reasons),'reasons':sorted(set(reasons))}
 
+def preservation_packet(root,inventory,packet_path):
+    if packet_path is None:return None
+    if packet_path.is_symlink():raise InstallError('preservation packet symlink denied')
+    packet_path=packet_path.resolve()
+    if not packet_path.is_file() or root==packet_path or root in packet_path.parents:
+        raise InstallError('preservation packet must be an existing private regular file outside target')
+    raw=packet_path.read_bytes();packet=json.loads(raw)
+    if packet.get('version')!=1 or packet.get('outcome') not in ('verified-clean','pending-retained') or packet.get('complete_writer_list') is not True:
+        raise InstallError('preservation packet invalid/incomplete')
+    state=root/STATE
+    state_hash=digest(state.read_bytes()) if state.is_file() else None
+    if packet.get('target')!=str(root) or packet.get('target_head')!=git(root,'rev-parse','HEAD').decode().strip() or packet.get('target_state_sha256')!=state_hash:
+        raise InstallError('preservation target/installed-state mismatch')
+    if inventory['remote']['status']!='present' or packet.get('R')!=inventory['remote']['R']:
+        raise InstallError('preservation frozen remote R mismatch')
+    origin=git(root,'remote','get-url','origin').strip()
+    if packet.get('origin_sha256')!=digest(origin):raise InstallError('preservation origin changed')
+    snapshot=Path(packet.get('snapshot_path',''))
+    if not snapshot.is_absolute() or snapshot.is_symlink() or not snapshot.is_file() or root in snapshot.resolve().parents:
+        raise InstallError('preservation snapshot artifact missing/unsafe')
+    if packet.get('snapshot_sha256')!=digest(snapshot.read_bytes()):raise InstallError('preservation snapshot bytes changed')
+    writers=packet.get('writers')
+    if not isinstance(writers,list) or not writers or str(root) not in [item.get('root') for item in writers]:
+        raise InstallError('preservation explicit writer list missing target')
+    if len({item.get('root') for item in writers})!=len(writers):raise InstallError('preservation duplicate writer')
+    for item in writers:
+        writer=Path(item['root'])
+        if not writer.is_dir() or writer.resolve()!=writer or item.get('head')!=git(writer,'rev-parse','HEAD').decode().strip():
+            raise InstallError('preservation writer unavailable/advanced')
+        actual=beads_inventory(writer)
+        if actual!=item.get('inventory') or actual['remote']!=inventory['remote']:
+            raise InstallError('preservation writer local/remote state drift')
+        hook=Path(item['hook_path'])
+        if hook.is_symlink() or (hook.exists() and (not hook.is_file() or digest(hook.read_bytes())!=item.get('hook_sha256'))) \
+           or (not hook.exists() and item.get('hook_sha256') is not None):
+            raise InstallError('preservation writer hook drift')
+    return {'path':str(packet_path),'sha256':digest(raw),'outcome':packet['outcome'],'R':packet['R'],
+            'writers':[item['root'] for item in writers]}
+
 def observable_mode(mode):
     # Native Windows показывает только read-only, а не Git executable bit.
     return (0o666 if mode & 0o200 else 0o444) if sys.platform=='win32' else mode
@@ -233,7 +272,7 @@ def merge_gitignore(existing,fragment):
     if not kept.endswith('\n'):kept+=eol
     return (kept+eol+''.join(body+eol for body in block)).encode('utf-8')
 
-def make_plan(source,sha,target,contract,target_pr,mode=None,no_beads=False):
+def make_plan(source,sha,target,contract,target_pr,mode=None,no_beads=False,preservation=None):
     requested_mode=mode
     source=source.resolve();target=target.resolve();contract=contract.resolve()
     if source==target:raise InstallError('source and target must be separate checkouts')
@@ -250,10 +289,13 @@ def make_plan(source,sha,target,contract,target_pr,mode=None,no_beads=False):
     beads=state.get('beads') is not False
     if state_exists and no_beads and beads:raise InstallError('смена режима Beads при upgrade запрещена')
     if not state_exists:beads=not no_beads
-    protocol=state.get('beads_protocol', 'legacy-v0' if beads else 'none') if state_exists else ('managed-v1' if beads else 'none')
+    protocol=state.get('beads_protocol', 'legacy-v0' if beads else 'none') if state_exists else ('legacy-v0' if preservation and beads else 'managed-v1' if beads else 'none')
     if protocol not in ('managed-v1','legacy-v0','none') or (protocol=='none')!= (not beads):
         raise InstallError('invalid Beads protocol in previous install-state')
     inventory=beads_inventory(target)
+    packet=preservation_packet(target,inventory,Path(preservation)) if preservation else None
+    if packet and (not beads or protocol!='legacy-v0' or not inventory['blocked']):
+        raise InstallError('preservation packet applies only to an existing legacy-v0 Beads target')
     m,payload=load_manifest(source,sha,beads)
     previous=state.get('installed',{})
     operations=[];conflicts=[];notes=[];agent_mode='auto'
@@ -285,7 +327,7 @@ def make_plan(source,sha,target,contract,target_pr,mode=None,no_beads=False):
     return {'format':1,'source':str(source),'source_sha':sha,'target':str(target),'branch':branch,
             'target_pr':target_pr,'contract':str(contract),'contract_sha256':digest(contract.read_bytes()),
             'mode':agent_mode,'requested_mode':requested_mode,'beads':beads,'beads_protocol':protocol,
-            'beads_inventory':inventory,'no_beads':no_beads,'notes':notes,'manifest_version':m['version'],
+            'beads_inventory':inventory,'preservation':packet,'no_beads':no_beads,'notes':notes,'manifest_version':m['version'],
             'operations':operations,'conflicts':conflicts,'state_before':current(target,STATE)}
 
 def write_atomic(root,path,data,mode):
@@ -309,10 +351,11 @@ def apply(plan_path,approval_path):
     if approval.get('verdict')!='PLAN_READY' or approval.get('plan_sha256')!=digest(raw) or not approval.get('evidence','').startswith(plan['target_pr']+'#'):
         raise InstallError('PLAN_READY must bind exact plan bytes and evidence in same target PR')
     if digest(Path(plan['contract']).read_bytes())!=plan['contract_sha256']:raise InstallError('contract drift after Plan Review')
-    now=make_plan(Path(plan['source']),plan['source_sha'],Path(plan['target']),Path(plan['contract']),plan['target_pr'],plan.get('requested_mode'),plan.get('no_beads',False))
+    now=make_plan(Path(plan['source']),plan['source_sha'],Path(plan['target']),Path(plan['contract']),plan['target_pr'],
+                  plan.get('requested_mode'),plan.get('no_beads',False),plan.get('preservation',{}).get('path') if plan.get('preservation') else None)
     if now!=plan:raise InstallError('target/source plan drift after Plan Review; regenerate plan in same PR')
     if plan['conflicts']:raise InstallError('conflicts require explicit project resolution: '+'; '.join(plan['conflicts']))
-    if plan['beads_inventory']['blocked']:
+    if plan['beads_inventory']['blocked'] and not plan['preservation']:
         raise InstallError('Beads preservation required before install: '+'; '.join(plan['beads_inventory']['reasons']))
     root=Path(plan['target']);_,payload=load_manifest(Path(plan['source']),plan['source_sha'],plan['beads'])
     if (root/'.overgate-backups').is_symlink():raise InstallError('symlink backup directory')
@@ -367,12 +410,13 @@ def main():
     for flag in ('source','target','contract','output'):p.add_argument('--'+flag,required=True,type=Path)
     p.add_argument('--source-sha',required=True);p.add_argument('--target-pr',required=True)
     p.add_argument('--mode',choices=('auto','bypass'));p.add_argument('--no-beads',action='store_true')
+    p.add_argument('--preservation',type=Path)
     p=sub.add_parser('apply');p.add_argument('--plan',required=True,type=Path);p.add_argument('--approval',required=True,type=Path)
     p=sub.add_parser('rollback');p.add_argument('--target',required=True,type=Path);p.add_argument('--backup',required=True,type=Path)
     args=parser.parse_args()
     try:
         if args.command=='plan':
-            plan=make_plan(args.source,args.source_sha,args.target,args.contract,args.target_pr,args.mode,args.no_beads)
+            plan=make_plan(args.source,args.source_sha,args.target,args.contract,args.target_pr,args.mode,args.no_beads,args.preservation)
             args.output.write_bytes(json_bytes(plan))
             for note in plan['notes']:print(note)
             print('Plan written; conflicts='+str(len(plan['conflicts']))+'; SHA256='+digest(args.output.read_bytes()))
