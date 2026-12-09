@@ -1,7 +1,7 @@
 ---
 title: "Ложные блокировки read-only команд в commit-гейте и repository-mutation guard"
 status: ready
-version: "0.9"
+version: "0.10"
 date: 2026-12-09
 tags: [overgate, hooks, guard, false-positive, critical]
 related:
@@ -60,6 +60,11 @@ v0.8 → внутренний scoped re-review **`PLAN_READY`** (0 BLOCKER, 3 AD
 advisory как требования к реализации без новой поверхности: P3b — точное имя `rm`; P3c —
 лаунчер только по точному пути; P3a — выравнивание сырых и токен-сегментов, без
 понижения `commit`; 3 контроля в AC4.
+Внешнее Plan Review оператора (GPT-6/Codex): на v0.8 — B1/B2 закрыты, новый B3 (P3c
+доверяет по basename); на v0.9 — B3 открыт (относительный путь P3c не привязан к
+рабочему каталогу сегмента). v0.10: P3c отложен по предложенному ревьюером короткому
+закрытию; кейсы лаунчера убраны из AC1/AC10-GREEN, форма с `"$N"` — в block-контролях
+AC10; остаток — og-24y.
 
 ## 1. Источник и gap
 
@@ -166,15 +171,15 @@ advisory как требования к реализации без новой �
   `executable == "rm"`, не basename; `./rm b.sh` остаётся ambiguous) с любыми операндами →
   ordinary в классификаторе (вложенные подстановки классифицируются отдельно, как сейчас). В `_NON_CARRIER_COMMANDS`
   `rm` не добавляется: этот список отключает скан guard по argv.
-- **P3c. Доверенный лаунчер проекта.** Лаунчер признаётся **только по точному пути**:
-  `.claude/tools/run-python.sh`, `./.claude/tools/run-python.sh` или абсолютный путь к нему
-  от корня репозитория, вычисленного из `_HOOK_DIR`; тогда он классифицируется как
-  `python3` с теми же аргументами (скрипт лишь конвертирует путь через `cygpath` и делает
-  `exec` в `py -3`/`python3`/`python`). Любой другой `*/run-python.sh` — по-прежнему
-  носитель shell (ambiguous). Комментарий таблицы (~`:500–502`) об отсутствии узких
-  исключений для имён на `sh` уточняется под это единственное исключение по пути.
+- **P3c — отложен (v0.10, B3 внешнего ревью на v0.9).** Относительный путь лаунчера не
+  привязан к рабочему каталогу сегмента (`cd X && .claude/tools/run-python.sh …`), поэтому
+  совпадение строки не доказывает вызов штатного файла. Классификатор `*run-python.sh` не
+  меняет: формы с динамическим аргументом остаются ambiguous, литеральная форма
+  `.claude/tools/run-python.sh .claude/tools/publish-pr-comment.py 31 FILE` уже ordinary на
+  `main`. Остаток — в og-24y (§7).
 
-Модель P3a–P3c (сессия PM) сохраняет все 334 ожидания таблицы классификатора.
+Модель P3a–P3b (сессия PM; P3c в модели был, в v0.10 исключён) сохраняет все 334
+ожидания таблицы классификатора.
 Единственное расхождение модели (`sed -n "1,5p" a.sh`) — артефакт переквотирования
 токенов, его исключает требование «сырой текст сегмента». Комментарий над
 `_NON_CARRIER_COMMANDS` о sed как носителе уточняется (M3).
@@ -234,7 +239,7 @@ pre-release `v5.0.0-rc.4` — оператор после merge; перенос 
 1. RED: строки AC1/AC2 в табличных тестах падают на `main`; AC4/AC5 зелёные на `main`
    (контроли, которые обязаны остаться зелёными).
 2. `shell_grammar.py`: quote-aware сканер слов (P1, используется только guard).
-3. Классификатор: P3a–P3c (признак динамики не меняется).
+3. Классификатор: P3a–P3b (признак динамики не меняется; P3c отложен).
 4. Guard: P4 и признак кавычек для слов `gh api` (сканер из шага 2 по сырому тексту
    сегмента); остальные вызовы `parser._is_dynamic` в guard не меняются.
 5. Тексты P5.
@@ -250,12 +255,11 @@ pre-release `v5.0.0-rc.4` — оператор после merge; перенос 
 
 **AC1 — классификатор, ожидается `ordinary`:** O4;
 регрессия `-I`/`-J` (J1, K2): `python3 -I x.py "$x"`;
-`.claude/tools/run-python.sh -I .claude/tools/publish-pr-comment.py "$N" body.md` (P3c);
+литеральный штатный publisher: `.claude/tools/run-python.sh .claude/tools/publish-pr-comment.py 31 .overgate-runtime/body.md`;
 `curl -I https://h/`; `curl https://h/ -I`; `curl -O -J https://h/f`; `cc -I inc inc/x.c`;
 P3a: `echo a; sed -n '1,40p' x.sh`; `sed -n '1,40p' x.sh | head -20`;
 P3b (og-24y): `rm scripts/diag-commit-tier-windows.sh`;
 `rm -f scripts/diag-commit-tier-windows.sh other.txt`;
-P3c (og-24y): `.claude/tools/run-python.sh -I scripts/install-overgate.py network-diagnose --probe push-dry-run`;
 защита от регрессии `--template`: `gh api repos/o/r/pulls/1 --template '{{.state}}'`;
 `gh api repos/o/r/pulls/1 --template='{{.state}}'`.
 
@@ -347,7 +351,6 @@ Windows зелёный на final HEAD.
 репозиторий-копия хуков, без сети и без запуска тяжёлого suite) и фиксирует итоговое
 решение диспетчера и то, какие проверки реально исполнились (guard, commit-гейт).
 - RED на `main` → GREEN (allow) на HEAD, полностью: O4;
-  `.claude/tools/run-python.sh -I .claude/tools/publish-pr-comment.py "$N" body.md`;
   `rm scripts/diag-commit-tier-windows.sh`;
   `for n in 1 2; do gh api "repos/O/R/pulls/$n" --jq .title; done` (чтение GitHub API:
   guard allow по P4, commit-гейт ordinary уже на `main`).
@@ -356,6 +359,8 @@ Windows зелёный на final HEAD.
 - Block и на `main`, и на HEAD (обязательные отрицательные контроли изменённой
   поверхности): `echo a; sed -e 'e gh pr merge 1' file.sh`; `./scripts/x.sh`;
   `.claude/tools/run-python.sh -I x.py git commit -m x`;
+  `.claude/tools/run-python.sh -I .claude/tools/publish-pr-comment.py "$N" body.md`
+  (P3c отложен — остаётся block);
   `gh api "repos/O/R/pulls/$n" -XPUT`; `n='1/merge -X PUT'; gh api repos/O/R/pulls/$n`;
   `gh api --method DELETE "repos/{owner}/{repo}/git/refs/heads/{branch}"`.
 
@@ -393,7 +398,9 @@ Edge/error: ошибка токенизации → ambiguous (как сейча
 §2 P2, включая `parallel --plus` и `@` у `rush`, L2); скобки у `gh` в guard остаются
 динамикой (N2); контроли AC4 v0.4; L1 и J1 (строки подстановки) — вместе с R8.
 
-Остаток og-24y (этим PR не закрывается): `git grep …` (R7, `-O` запускает команду);
+Остаток og-24y (этим PR не закрывается): лаунчер `.claude/tools/run-python.sh` с
+динамическим аргументом (P3c отложен: нужна привязка относительного пути к рабочему
+каталогу сегмента, B3 внешнего ревью); `git grep …` (R7, `-O` запускает команду);
 `cp` с более чем двумя операндами (`cp a.py b.py c/` → ambiguous; наблюдено в сессии PM).
 
 Заявки pending в `.bd-intents/ccr-a5d4aaca-oxralz.jsonl`: новая карточка на пробелы
