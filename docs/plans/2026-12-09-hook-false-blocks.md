@@ -1,7 +1,7 @@
 ---
 title: "Ложные блокировки read-only команд в commit-гейте и repository-mutation guard"
-status: draft
-version: "0.8"
+status: ready
+version: "0.9"
 date: 2026-12-09
 tags: [overgate, hooks, guard, false-positive, critical]
 related:
@@ -56,6 +56,10 @@ v0.7 → внутренний scoped re-review `PLAN_READY` (1 ADVISORY: стр�
 диспетчер. v0.8: узкое P3 (P3a посегментный sed/awk по сырому тексту, P3b `rm`, P3c
 `run-python.sh` ≡ `python3`), AC3 снова «без изменений» (все 334), §6 без принятых
 ослаблений, AC10 — сквозной RED/GREEN через `pre-bash.sh` с явным частичным O6.
+v0.8 → внутренний scoped re-review **`PLAN_READY`** (0 BLOCKER, 3 ADVISORY). v0.9 вносит
+advisory как требования к реализации без новой поверхности: P3b — точное имя `rm`; P3c —
+лаунчер только по точному пути; P3a — выравнивание сырых и токен-сегментов, без
+понижения `commit`; 3 контроля в AC4.
 
 ## 1. Источник и gap
 
@@ -154,13 +158,21 @@ v0.7 → внутренний scoped re-review `PLAN_READY` (1 ADVISORY: стр�
   существующим `_segments`/`_COMMAND_SEPARATORS` (включая `&`, `|&`, скобки); сегмент с
   редиректом, подстановкой, `-i`, `-f`, `e`/`w`/`r`, программой не в одинарных кавычках
   остаётся без доказательства, как сейчас. Квотирование слов не восстанавливается из
-  токенов: проверяется сырой текст сегмента.
-- **P3b. `rm` не исполняет операнды.** `rm` с любыми операндами → ordinary в классификаторе
-  (вложенные подстановки классифицируются отдельно, как сейчас). В `_NON_CARRIER_COMMANDS`
+  токенов: проверяется сырой текст сегмента. Сырые сегменты получаются кавычко-зависимым
+  сканером из `shell_grammar.py`; доказательство применяется, только если число и порядок
+  сырых и токен-сегментов совпадают. Доказательство только понижает ambiguous до
+  ordinary и никогда не понижает `commit`.
+- **P3b. `rm` не исполняет операнды.** Executable **точно** `rm` (как `cp`: сравнение
+  `executable == "rm"`, не basename; `./rm b.sh` остаётся ambiguous) с любыми операндами →
+  ordinary в классификаторе (вложенные подстановки классифицируются отдельно, как сейчас). В `_NON_CARRIER_COMMANDS`
   `rm` не добавляется: этот список отключает скан guard по argv.
-- **P3c. Доверенный лаунчер проекта.** `run-python.sh` (basename) классифицируется как
-  `python3` с теми же аргументами: это обёртка проекта, которая только выбирает
-  интерпретатор Python (`.claude/tools/run-python.sh`).
+- **P3c. Доверенный лаунчер проекта.** Лаунчер признаётся **только по точному пути**:
+  `.claude/tools/run-python.sh`, `./.claude/tools/run-python.sh` или абсолютный путь к нему
+  от корня репозитория, вычисленного из `_HOOK_DIR`; тогда он классифицируется как
+  `python3` с теми же аргументами (скрипт лишь конвертирует путь через `cygpath` и делает
+  `exec` в `py -3`/`python3`/`python`). Любой другой `*/run-python.sh` — по-прежнему
+  носитель shell (ambiguous). Комментарий таблицы (~`:500–502`) об отсутствии узких
+  исключений для имён на `sh` уточняется под это единственное исключение по пути.
 
 Модель P3a–P3c (сессия PM) сохраняет все 334 ожидания таблицы классификатора.
 Единственное расхождение модели (`sed -n "1,5p" a.sh`) — артефакт переквотирования
@@ -291,7 +303,8 @@ P3c (og-24y): `.claude/tools/run-python.sh -I scripts/install-overgate.py networ
   `echo a; sed -e 'e gh pr merge 1' file.sh`; `sed -n '1,5p' a.sh && sed -n 's/a/b/e' b.sh`;
   `rm $(git commit -m x)` (→ `commit`); `rm -f x; git commit -m x` (→ `commit`);
   `.claude/tools/run-python.sh -c 'import os; os.system("git commit -m x")'`;
-  `.claude/tools/run-python.sh -I x.py git commit -m x`;
+  `.claude/tools/run-python.sh -I x.py git commit -m x`; `./rm b.sh`;
+  `/tmp/x/run-python.sh -c "$C"`; `sed -n '1p;5p' x.sh; nice "$G" commit`;
 - скрипты и носители: `./x.sh -c 'git commit -m x'`; `./x.sh git commit -m x`;
   `sed -n 1p x.sh | sh`; `sed -n 1p x.sh | xargs git`; `bash -c 'git commit -m x'`
   (→ `commit`); `x.sh $(git commit -m x)` (→ `commit`); `$S.sh commit`;
@@ -389,7 +402,8 @@ Edge/error: ошибка токенизации → ambiguous (как сейча
 ## 8. Бюджет проверок (CRITICAL, 6)
 
 Использовано: Plan Review (1). Scoped re-review плана v0.2, v0.3, v0.4 — в той же сессии
-ревьюера (не новый запуск). Stop-loss сработал на v0.4 (L1): R2 вынесено, v0.5 —
+ревьюера (не новый запуск); до v0.8 — тоже. Внешнее Plan Review оператора
+(GPT-6/Codex) запущено оператором и в бюджет PM не входит. Stop-loss сработал на v0.4 (L1): R2 вынесено, v0.5 —
 последняя итерация плана; дальнейшие находки, не связанные с изменённой поверхностью,
 идут в Beads. Далее: QA (2), Code Review (3), affected QA (4), scoped re-review (5),
 резерв (6).
