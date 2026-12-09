@@ -106,6 +106,15 @@ _GH_API_VALUE_OPTIONS = {
 # получает: сегодня оно не-GET пропускает, и закрытие этого пробела — U2-u1zol.
 _GH_API_PROVEN_GET_OPTIONS = {"-X"}
 _GH_API_FLAG_OPTIONS = {"--paginate", "--slurp", "--silent", "--verbose", "--include"}
+# P4 (план 2026-12-09-hook-false-blocks): опции, допустимые рядом с динамическим
+# endpoint. Только вывод: ни метода, ни полей, ни тела, ни заголовков. Сверка точная.
+_GH_API_GET_VALUE_OPTIONS = {"--jq", "-q", "--template", "-t"}
+_GH_API_GET_VALUE_PREFIXES = ("--jq=", "--template=")
+_GH_API_GET_FLAG_OPTIONS = {"--paginate", "--slurp", "--silent", "--include", "-i", "--verbose"}
+_GH_API_DYNAMIC_HINT = (
+    "endpoint с неквотированной переменной не доказан; "
+    "заключи endpoint в двойные кавычки и не передавай метод/поля"
+)
 _GIT_CONTEXT_ENV_NAMES = {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_NAMESPACE"}
 # Значения ниже Git исполняет сам (редактор, pager, ssh, credential helper,
 # fsmonitor, внешний diff), поэтому командная строка — носитель команды.
@@ -825,8 +834,19 @@ def _gh_subcommand(args: Sequence[str]) -> tuple[str | None, List[str]]:
     options still fail closed instead of silently hiding the real subcommand.
     """
 
+    subcommand, positions = _gh_subcommand_positions(args)
+    return subcommand, [args[position] for position in positions]
+
+
+def _gh_subcommand_positions(args: Sequence[str]) -> tuple[str | None, List[int]]:
+    """Та же нормализация, что `_gh_subcommand`, но хвост — индексами в `args`.
+
+    Индексы нужны, чтобы сопоставить слову хвоста его сырое слово с признаком
+    кавычек (P1): нормализация выбрасывает опции из середины argv.
+    """
+
     value_options = {"-R", "--repo", "--hostname"}
-    normalized: List[str] = []
+    normalized: List[int] = []
     index = 0
 
     while index < len(args):
@@ -839,7 +859,7 @@ def _gh_subcommand(args: Sequence[str]) -> tuple[str | None, List[str]]:
         if any(token.startswith(prefix + "=") for prefix in ("--repo", "--hostname")):
             index += 1
             continue
-        normalized.append(token)
+        normalized.append(index)
         index += 1
 
     if not normalized:
@@ -847,18 +867,18 @@ def _gh_subcommand(args: Sequence[str]) -> tuple[str | None, List[str]]:
 
     index = 0
     flag_options = {"--help", "--version", "--debug"}
-    while index < len(normalized) and normalized[index] in flag_options:
+    while index < len(normalized) and args[normalized[index]] in flag_options:
         index += 1
     if index >= len(normalized):
         return None, []
-    if normalized[index] == "--":
+    if args[normalized[index]] == "--":
         index += 1
         if index >= len(normalized):
             return None, []
-    if normalized[index].startswith("-"):
-        raise GuardError(f"unknown gh global option: {normalized[index]}")
+    if args[normalized[index]].startswith("-"):
+        raise GuardError(f"unknown gh global option: {args[normalized[index]]}")
 
-    return normalized[index].lower(), list(normalized[index + 1 :])
+    return args[normalized[index]].lower(), list(normalized[index + 1 :])
 
 
 def _gh_api_option_name(word: str) -> str:
@@ -878,20 +898,37 @@ def _gh_api_option_name(word: str) -> str:
 def _gh_api_endpoint(args: Sequence[str]) -> tuple[str | None, bool]:
     """Return gh api endpoint/subcommand and whether the body is opaque."""
 
+    endpoint, _, opaque_body = _gh_api_scan(args, [parser._is_dynamic(word) for word in args])
+    return endpoint, opaque_body
+
+
+def _gh_api_scan(
+    args: Sequence[str], dynamic: Sequence[bool]
+) -> tuple[str | None, int | None, bool]:
+    """Endpoint gh api, его индекс и непрозрачность тела.
+
+    `dynamic[i]` — признак динамики слова `args[i]`: по токену (прежняя семантика)
+    или по сырому слову с учётом кавычек (P1, только прямой вызов `gh api`).
+    """
+
     endpoint: str | None = None
+    endpoint_index: int | None = None
     opaque_body = False
     index = 0
     while index < len(args):
         word = args[index]
         lower = word.lower()
-        if parser._is_dynamic(word):
+        if dynamic[index]:
             # A dynamic option value/path can hide a protected mutation.
             if endpoint is None:
-                raise GuardError("dynamic gh api endpoint/option cannot prove safety")
+                raise GuardError(
+                    "dynamic gh api endpoint/option cannot prove safety: " + _GH_API_DYNAMIC_HINT
+                )
         if word == "--":
             index += 1
             if index < len(args) and endpoint is None:
                 endpoint = args[index]
+                endpoint_index = index
             break
         option = _gh_api_option_name(word)
         if option in _GH_API_VALUE_OPTIONS:
@@ -902,7 +939,7 @@ def _gh_api_endpoint(args: Sequence[str]) -> tuple[str | None, bool]:
                 # Проверка применяется к КАЖДОМУ вхождению: одного значения,
                 # которое не доказано как GET, достаточно для блока, сколько бы
                 # вхождений ни стояло рядом.
-                if parser._is_dynamic(value):
+                if dynamic[index + 1]:
                     raise GuardError(
                         f"gh api method value is dynamic — GET not proven: {word} {value}"
                     )
@@ -934,8 +971,66 @@ def _gh_api_endpoint(args: Sequence[str]) -> tuple[str | None, bool]:
             raise GuardError(f"unknown gh api option: {word}")
         if endpoint is None:
             endpoint = word
+            endpoint_index = index
         index += 1
-    return endpoint, opaque_body
+    return endpoint, endpoint_index, opaque_body
+
+
+def _gh_word_dynamic(word) -> bool:
+    """P1: динамика слова `gh api` по сырому тексту с учётом кавычек.
+
+    `$` и обратная кавычка активны вне кавычек и в двойных кавычках, glob-символы —
+    только вне кавычек. Фигурные скобки — динамика независимо от кавычек: gh сам
+    подставляет `{owner}`, `{repo}`, `{branch}`, и `{branch}` может быть `main`.
+    """
+
+    return word.dynamic or "{" in word.value or "}" in word.value
+
+
+def _gh_api_get_proven(tail: Sequence[str], raw: Sequence | None) -> bool:
+    """P4: `gh api` с динамическим endpoint доказанно делает GET.
+
+    Все условия обязательны: динамическое слово ровно одно и это endpoint; оно
+    начинается с литерального символа, отличного от `-`; все `$`/обратные кавычки
+    в нём внутри двойных кавычек (word splitting не дробит слово на опции) и
+    неквотированных glob-символов нет; метода (`-X`/`--method`), полей (`-f`/`-F`/
+    `--field`/`--raw-field`) и `--input` нет ни в какой форме, а прочие опции — только
+    опции вывода из allowlist (`-H` тоже нет: заголовок переопределяет метод). Без
+    метода и полей gh делает GET. Литеральные проверки (merge, GraphQL, защищённая
+    ветка) вызывающий применяет дальше.
+    """
+
+    if raw is None:
+        return False
+    endpoint_index: int | None = None
+    index = 0
+    while index < len(tail):
+        word = tail[index]
+        if word in _GH_API_GET_VALUE_OPTIONS:
+            if index + 1 >= len(tail):
+                return False
+            index += 2
+            continue
+        if word.startswith(_GH_API_GET_VALUE_PREFIXES) or word in _GH_API_GET_FLAG_OPTIONS:
+            index += 1
+            continue
+        if word.startswith("-"):
+            return False
+        if endpoint_index is None:
+            endpoint_index = index
+        index += 1
+    if endpoint_index is None:
+        return False
+    for position, word in enumerate(raw):
+        if position != endpoint_index and _gh_word_dynamic(word):
+            return False
+    endpoint = raw[endpoint_index]
+    shell_grammar = parser.shell_grammar
+    if not _gh_word_dynamic(endpoint):
+        return False
+    if any(kind in (shell_grammar.EXPANSION, shell_grammar.PATTERN) for kind in endpoint.kinds):
+        return False
+    return endpoint.kinds[0] == shell_grammar.LITERAL and not endpoint.value.startswith("-")
 
 
 def _literal_gh_mutation_candidate(words: Sequence[str]) -> bool:
@@ -996,8 +1091,11 @@ def _gh_method_is_mutating(args: Sequence[str]) -> bool:
     return False
 
 
-def _check_gh(args: Sequence[str]) -> str | None:
-    subcommand, tail = _gh_subcommand(args)
+def _check_gh(args: Sequence[str], raw_words: Sequence | None = None) -> str | None:
+    """Семантика gh. `raw_words` — сырые слова argv (P1), только для прямого вызова."""
+
+    subcommand, positions = _gh_subcommand_positions(args)
+    tail = [args[position] for position in positions]
     if subcommand is None:
         return None
     if parser._is_dynamic(subcommand):
@@ -1029,11 +1127,22 @@ def _check_gh(args: Sequence[str]) -> str | None:
     if subcommand != "api":
         return None
 
-    endpoint, opaque_body = _gh_api_endpoint(tail)
+    # P1: для слов прямого `gh api` динамика берётся по сырому тексту с учётом
+    # кавычек; без сырых слов (обёртки, alias) — прежний признак по токену.
+    raw_tail = [raw_words[position] for position in positions] if raw_words is not None else None
+    if raw_tail is not None:
+        dynamic = [_gh_word_dynamic(word) for word in raw_tail]
+    else:
+        dynamic = [parser._is_dynamic(word) for word in tail]
+    if any(dynamic) and _gh_api_get_proven(tail, raw_tail):
+        # P4: доказанный GET; литеральные проверки ниже действуют дальше.
+        endpoint, opaque_body = tail[dynamic.index(True)], False
+    else:
+        endpoint, endpoint_index, opaque_body = _gh_api_scan(tail, dynamic)
+        if endpoint_index is not None and dynamic[endpoint_index]:
+            raise GuardError("dynamic gh api endpoint cannot prove safety: " + _GH_API_DYNAMIC_HINT)
     joined = " ".join(tail)
     low = joined.lower()
-    if endpoint and parser._is_dynamic(endpoint):
-        raise GuardError("dynamic gh api endpoint cannot prove safety")
     if re.search(r"/pulls/[^\s/]+/merge(?:[/?#\s]|$)", low):
         return "GitHub REST pull-request merge mutation is operator-only"
     if "mergepullrequest" in low or "enablepullrequestautomerge" in low:
@@ -1174,6 +1283,7 @@ def _check_words(
     git_cwd: str | None = None,
     depth: int = 0,
     alias_shell: bool = False,
+    raw_words: Sequence | None = None,
 ) -> str | None:
     leading_env = _leading_assignments(words)
     merged_git_env = dict(os.environ if git_env is None else git_env)
@@ -1184,6 +1294,11 @@ def _check_words(
     _check_git_env_assignments(leading_env)
     git_context_override = git_context_override or _leading_git_context_override(words)
     words = parser._strip_prefixes(words)
+    # Сырые слова (P1) остаются только у прямого вызова: снятые префиксы — начало
+    # сегмента, поэтому слова команды — его хвост той же длины и с теми же значениями.
+    if raw_words is not None:
+        raw_tail = list(raw_words)[len(raw_words) - len(words):] if len(words) <= len(raw_words) else []
+        raw_words = raw_tail if [word.value for word in raw_tail] == list(words) else None
     if not words:
         if alias_shell and leading_env:
             raise GuardError("stateful shell alias assignment cannot prove Git context")
@@ -1267,7 +1382,7 @@ def _check_words(
             depth=depth,
         )
     if executable == "gh":
-        return _check_gh(args)
+        return _check_gh(args, raw_words[1:] if raw_words is not None else None)
 
     # Opaque executable may interpret its argv as code. Reuse the commit
     # classifier's single-source list of commands known to consume operands as
@@ -1282,7 +1397,7 @@ def _check_words(
     return None
 
 
-def _segments(command: str) -> Iterable[Sequence[str]]:
+def _segments(command: str) -> Iterable[tuple[Sequence[str], Sequence | None]]:
     command = parser._splice_line_continuations(command)
     arithmetic_blanked = parser._blank_ranges(command, parser._arithmetic_spans(command))
     heredocs, uncertain_heredoc = parser._heredoc_spans(arithmetic_blanked)
@@ -1307,7 +1422,11 @@ def _segments(command: str) -> Iterable[Sequence[str]]:
         if _MUTATION_WORDS.search(command):
             raise GuardError("ambiguous shell syntax contains protected-mutation candidate")
         return
-    yield from parser._segments(tokens)
+    token_segments = list(parser._segments(tokens))
+    # P1: сырые слова с признаком кавычек — только при точном совпадении с токенами.
+    raw = parser._aligned_raw_segments(tokenize_source, token_segments)
+    for index, segment in enumerate(token_segments):
+        yield segment, (raw[index].words if raw is not None else None)
 
 
 def _check_command(
@@ -1329,9 +1448,10 @@ def _check_command(
     # её интерпретацию проверкой каждого сегмента в исходном Git-контексте.
     if alias_shell and (len(segments) != 1 or parser._arithmetic_spans(command)):
         raise GuardError("compound shell alias cannot prove stable Git context")
-    for segment in segments:
+    for segment, raw_words in segments:
         reason = _check_words(segment, git_env=git_env, git_cwd=git_cwd,
-                              git_context_override=git_context_override, depth=depth, alias_shell=alias_shell)
+                              git_context_override=git_context_override, depth=depth,
+                              alias_shell=alias_shell, raw_words=raw_words)
         if reason:
             return reason
     return None

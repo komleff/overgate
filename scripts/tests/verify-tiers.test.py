@@ -30,7 +30,7 @@ FULL_ONLY = {'pre-bash-degraded'}
 # Только full на Linux/macOS (план 2026-12-09-hook-false-blocks, AC7/AC10): живой bash со
 # стендовым git в PATH и сквозной диспетчер с журналом запусков. В Windows-джобу не входят:
 # на Windows-раннере эти фикстуры не проверялись.
-POSIX_FULL = {'classifier-live-bash'}
+POSIX_FULL = {'pre-bash-false-blocks', 'classifier-live-bash'}
 INTEGRATION = {
     'desktop-helper', 'install-fresh-upgrade-rollback', 'install-helpers', 'bd-bootstrap-native', 'bd-upgrade-preserve',
     'bd-legacy-fence', 'bd-sync', 'bd-managed-prefix', 'bd-managed-snapshot', 'bd-managed-two-clone',

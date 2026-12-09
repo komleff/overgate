@@ -341,7 +341,21 @@ expect_block_reason "gh api -X GET protected ref with field" \
   "gh api -X GET repos/o/r/git/refs/heads/main -f x=1" "mutation of protected branch is forbidden"
 
 # --- Ложные блокировки чтения GitHub API (план 2026-12-09-hook-false-blocks) ------
-# AC5: всё, что форму P4 не доказывает, остаётся блоком.
+# AC2: кавычки у слов `gh api` учитываются по сырому тексту сегмента (P1), а endpoint
+# с переменной в двойных кавычках допускается только в доказанной форме GET (P4).
+expect_allow "O6 quoted query endpoint and jq filter" \
+  "gh api \"repos/komleff/overgate/commits/d9a4b3a/check-runs?per_page=100\" --jq '.check_runs[].name'"
+expect_allow "loop quoted dynamic endpoint" \
+  'for n in 1 2; do gh api "repos/O/R/pulls/$n" --jq .title; done'
+expect_allow "quoted variable inside endpoint word" \
+  'gh api repos/O/R/pulls/"$n" --jq .title'
+expect_allow "quoted dynamic endpoint with paginate" \
+  "gh api \"repos/O/R/pulls/\$n\" --paginate --jq '.[].sha'"
+# AC5: всё, что форму P4 не доказывает, остаётся блоком. AC6: отказ по
+# неквотированному endpoint советует двойные кавычки.
+expect_block_reason "O5 unquoted dynamic endpoint" \
+  'for n in 22 30; do gh api repos/komleff/overgate/pulls/$n --jq .title; done' \
+  "заключи endpoint в двойные кавычки"
 expect_block "word splitting into PUT" "n='1/merge -X PUT'; gh api repos/O/R/pulls/\$n"
 expect_block "word splitting into joined PUT" "n='1/merge -XPUT'; gh api repos/O/R/pulls/\$n --jq .sha"
 expect_block "unquoted command substitution endpoint" "gh api repos/O/R/pulls/\$(printf '1/merge -X PUT')"

@@ -65,6 +65,7 @@ run pre-bash-degraded "$PYTHON" scripts/tests/pre-bash-degraded.test.py
 # Ложные блокировки read-only команд (план 2026-12-09-hook-false-blocks): сквозной путь
 # через диспетчер (AC10) и отрицательные контроли классификатора против живого bash со
 # стендовым git (AC7). Только full: commit tier остаётся ядром из 12 шагов (ADR §3.38).
+run pre-bash-false-blocks "$PYTHON" scripts/tests/pre-bash-false-blocks.test.py
 run classifier-live-bash "$PYTHON" scripts/tests/commit-classifier-live-bash.test.py
 for test_name in with-timeout with-timeout-transparency merge-gate-script-run-parity merge-gate-parse-completeness merge-gate-parse-budget gate-arithmetic-expansion gate-heredoc-delimiter gate-line-continuation-parity shell-grammar-single-source module-resolution-closure finalize-triage-parse finalize-gate-script bd-node-path bd-read bd-wt; do
   run "$test_name" bash "scripts/tests/$test_name.test.sh"

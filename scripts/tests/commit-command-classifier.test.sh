@@ -535,7 +535,24 @@ expect_class ordinary "gh api repos/o/r/pulls/1 --jq .state"
 expect_class ordinary "gh api -X GET repos/o/r/pulls/1"
 expect_class ordinary 'gh api -H "Accept: application/json" repos/o/r'
 
-# --- Отрицательные контроли (план 2026-12-09-hook-false-blocks, AC4) ---
+# --- Ложные блокировки read-only команд (план 2026-12-09-hook-false-blocks, AC1) ---
+# Чтение скрипта через sed рядом с `;`/`|` (P3a: доказательство инертности по сырому
+# тексту каждого простого сегмента), удаление файла `*.sh` (P3b: точное имя `rm`) и
+# регрессии, которые правка не имеет права задеть.
+expect_class ordinary 'sed -n '\''1,40p'\'' scripts/tests/commit-command-classifier.test.sh; grep -c "expect\|assert" scripts/tests/commit-command-classifier.test.sh'
+expect_class ordinary 'python3 -I x.py "$x"'
+expect_class ordinary ".claude/tools/run-python.sh .claude/tools/publish-pr-comment.py 31 .overgate-runtime/body.md"
+expect_class ordinary "curl -I https://h/"
+expect_class ordinary "curl https://h/ -I"
+expect_class ordinary "curl -O -J https://h/f"
+expect_class ordinary "cc -I inc inc/x.c"
+expect_class ordinary "echo a; sed -n '1,40p' x.sh"
+expect_class ordinary "sed -n '1,40p' x.sh | head -20"
+expect_class ordinary "rm scripts/diag-commit-tier-windows.sh"
+expect_class ordinary "rm -f scripts/diag-commit-tier-windows.sh other.txt"
+expect_class ordinary "gh api repos/o/r/pulls/1 --template '{{.state}}'"
+expect_class ordinary "gh api repos/o/r/pulls/1 --template='{{.state}}'"
+
 # AC4: отрицательные контроли изменённой поверхности. Список — общий с
 # дифференциальным тестом против живого bash (AC7), поэтому живёт в одном файле.
 NEGATIVE_CONTROLS="$ROOT/scripts/tests/fixtures/commit-classifier-negative-controls.tsv"
