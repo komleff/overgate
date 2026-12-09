@@ -1,8 +1,8 @@
 ---
 title: "OverGate — agent bootstrap"
 status: primary
-version: "5.0.0-rc.3"
-date: 2026-11-27
+version: "5.0.0-rc.4"
+date: 2026-12-09
 tags: [agents, bootstrap, delivery-first]
 ---
 # OverGate — agent bootstrap
