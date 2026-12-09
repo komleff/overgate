@@ -535,6 +535,34 @@ expect_class ordinary "gh api repos/o/r/pulls/1 --jq .state"
 expect_class ordinary "gh api -X GET repos/o/r/pulls/1"
 expect_class ordinary 'gh api -H "Accept: application/json" repos/o/r'
 
+# --- Отрицательные контроли (план 2026-12-09-hook-false-blocks, AC4) ---
+# AC4: отрицательные контроли изменённой поверхности. Список — общий с
+# дифференциальным тестом против живого bash (AC7), поэтому живёт в одном файле.
+NEGATIVE_CONTROLS="$ROOT/scripts/tests/fixtures/commit-classifier-negative-controls.tsv"
+NEGATIVE_COUNT=0
+while IFS="$(printf '\t')" read -r expected command; do
+  case "$expected" in ''|'#'*) continue ;; esac
+  NEGATIVE_COUNT=$((NEGATIVE_COUNT + 1))
+  actual="$(classify "$command" 2>/dev/null)"
+  rc=$?
+  case "$expected" in
+    commit) [ "$rc" -eq 0 ] && [ "$actual" = commit ] ;;
+    not-ordinary) [ "$rc" -eq 0 ] && { [ "$actual" = ambiguous ] || [ "$actual" = commit ]; } ;;
+    *) false ;;
+  esac
+  if [ $? -eq 0 ]; then
+    ok "$expected ($actual): $command"
+  else
+    no "$command — ожидалось '$expected', получен '$actual' (код $rc)"
+  fi
+done < "$NEGATIVE_CONTROLS"
+# Защита от вырождения: пустой или обрезанный файл контролей не должен давать зелёный прогон.
+if [ "$NEGATIVE_COUNT" -eq 68 ]; then
+  ok "отрицательных контролей AC4: $NEGATIVE_COUNT"
+else
+  no "отрицательных контролей AC4: $NEGATIVE_COUNT, ожидалось 68"
+fi
+
 # --- Мутация: снятие защиты awk / возврат носителей в allowlist открывает fail-open -
 # Если снять проверку execution surface у awk ИЛИ вернуть submodule в allowlist,
 # скрытый git commit снова пройдёт как ordinary — эта проверка обязана краснеть.

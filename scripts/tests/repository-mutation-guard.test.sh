@@ -340,6 +340,32 @@ expect_block_reason "gh api -X GET pull merge path" \
 expect_block_reason "gh api -X GET protected ref with field" \
   "gh api -X GET repos/o/r/git/refs/heads/main -f x=1" "mutation of protected branch is forbidden"
 
+# --- Ложные блокировки чтения GitHub API (план 2026-12-09-hook-false-blocks) ------
+# AC5: всё, что форму P4 не доказывает, остаётся блоком.
+expect_block "word splitting into PUT" "n='1/merge -X PUT'; gh api repos/O/R/pulls/\$n"
+expect_block "word splitting into joined PUT" "n='1/merge -XPUT'; gh api repos/O/R/pulls/\$n --jq .sha"
+expect_block "unquoted command substitution endpoint" "gh api repos/O/R/pulls/\$(printf '1/merge -X PUT')"
+expect_block "dynamic word as option" 'EP=-XDELETE; gh api "$EP" repos/O/R/git/refs/heads/main'
+expect_block "two dynamic words" 'gh api "$A" "repos/O/R/pulls/$n"'
+expect_block "bare unquoted variable endpoint" 'gh api $EP'
+expect_block "bare quoted variable endpoint" 'gh api "$EP"'
+expect_block "dynamic endpoint with --method=" 'gh api "repos/O/R/pulls/$n" --method=PUT'
+expect_block "dynamic endpoint with -XPUT" 'gh api "repos/O/R/pulls/$n" -XPUT'
+expect_block "dynamic endpoint with --input" 'gh api "repos/O/R/pulls/$n" --input b.json'
+expect_block "dynamic endpoint with -F" 'gh api "repos/O/R/pulls/$n" -F x=@f'
+expect_block "dynamic endpoint with --raw-field=" 'gh api "repos/O/R/pulls/$n" --raw-field=x=y'
+expect_block "dynamic endpoint merge path" 'gh api "repos/O/R/pulls/$n/merge"'
+expect_block "dynamic endpoint method override header" \
+  "gh api \"repos/O/R/pulls/\$n\" -H 'X-HTTP-Method-Override: PUT'"
+expect_block "loop PUT merge" 'for n in 1; do gh api -X PUT "repos/O/R/pulls/$n/merge"; done'
+expect_block "pr merge" "gh pr merge 1"
+expect_block "gh placeholder DELETE" "gh api --method DELETE repos/{owner}/{repo}/git/refs/heads/{branch}"
+expect_block "gh quoted placeholder DELETE" "gh api --method DELETE \"repos/{owner}/{repo}/git/refs/heads/{branch}\""
+expect_block "gh placeholder PATCH force" \
+  "gh api --method PATCH repos/{owner}/{repo}/git/refs/heads/{branch} -f sha=abc -F force=true"
+expect_block "gh placeholder POST merges" \
+  "gh api --method POST repos/{owner}/{repo}/merges -f base={branch} -f head=feature"
+
 # G-2: `--version` и терминальный `-h` завершают git и подкоманду не запускают.
 # `--help` остаётся блоком — с ним git открывает просмотрщик справки из
 # конфигурации. `-h` с остатком ведёт себя так же и тоже остаётся блоком.
