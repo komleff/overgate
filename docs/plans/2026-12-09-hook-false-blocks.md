@@ -1,137 +1,233 @@
 ---
 title: "Ложные блокировки read-only команд в commit-гейте и repository-mutation guard"
 status: draft
-version: "0.1"
+version: "0.2"
 date: 2026-12-09
 tags: [overgate, hooks, guard, false-positive, critical]
 related:
   - .claude/hooks/commit_command_classifier.py
+  - .claude/hooks/shell_grammar.py
   - .claude/hooks/check-tests-before-commit.sh
   - .claude/hooks/check-repository-mutation.py
   - scripts/tests/commit-command-classifier.test.sh
   - scripts/tests/repository-mutation-guard.test.sh
+  - scripts/tests/commit-gate.test.py
   - .agents/PIPELINE_ADR.md
 ---
 
 # Ложные блокировки read-only команд в commit-гейте и repository-mutation guard
 
 Режим: **CRITICAL**, named risk — ослабление fail-closed guard (пропуск реального
-`git commit` или защищённой мутации). Автор: PM (Claude).
+`git commit` или защищённой мутации репозитория). Автор: PM (Claude).
 Поручение оператора 2026-12-09: «Выполни эту задачу здесь: Fix false blocks in Bash
-commit/mutation hooks».
+commit/mutation hooks». Draft PR #31.
+
+История: v0.1 → Plan Review `CHANGES_REQUIRED` (3 BLOCKER, 6 ADVISORY). v0.2 закрывает
+B1–B3, принимает A1–A5, A6 выносится в Beads (§7).
 
 ## 1. Источник и gap
 
 **WHAT (оператор).** Read-only команды не должны блокироваться как возможный commit или
 мутация. Реальные скрытые `git commit` и защищённые мутации по-прежнему блокируются.
-Текст отказа должен называть применимое следующее действие.
+Текст отказа называет применимое следующее действие.
 
-**Наблюдения** (облачная сессия 2026-12-09, `main` `e04bec0`). Блокировки, которые агент
-обходил вынесением кода в файл:
+**Наблюдения** (облачная сессия 2026-12-09, `main` `e04bec0`); точные строки — в
+`scripts/tests` по AC1/AC2:
 
-| # | Команда (сокращено) | Хук | Сообщение |
-|---|---|---|---|
-| O1 | `mkdir -p D && curl -sS -o F -w "%{http_code} %{size_download}\n" URL` | commit-гейт | «может скрывать git commit… Используй явный git commit» |
-| O2 | `for u in …; do curl -o /dev/null -w "%{http_code}\n" "$u" …; done` | commit-гейт | то же |
-| O3 | `python3 -I -c "…r'<div[^>]*…'…"` (inline Python) | commit-гейт | то же |
-| O4 | `sed -n '1,40p' scripts/tests/commit-command-classifier.test.sh; grep -c "…" …` | commit-гейт | то же |
-| O5 | `for n in 22 30; do gh api repos/O/R/pulls/$n --jq '…'; …; done` | mutation guard | «ambiguous executable context contains protected repository mutation» |
-
-**As-built** (воспроизведено прямым вызовом `classify_command` и `_check_command`):
-
-- R1. `_tokenize` (`shlex`, posix) снимает кавычки, после чего `_is_dynamic`
-  (`[$`*?\[\]{}]`) считает динамикой символы `* ? [ ] { }` и внутри кавычек. По
-  грамматике shell в одинарных и двойных кавычках они литеральны; в двойных кавычках
-  активны только `$` и обратная кавычка. Минимальные RED: `curl -w "%{a} %{b}" URL`,
-  `curl -w "%{c}" "$u"`, `curl "x}" "$u"` → `ambiguous`; при этом `curl "x}" "u"` →
-  `ordinary`.
-- R2. Даже без кавычек `{`/`}` раскрываются shell только в форме brace expansion (`{a,b}`,
-  `{x..y}`); одиночная скобка или `{a}` литеральны. Сейчас любая скобка — динамика:
-  `python3 -c "d={1: 2}; print(d)"` → `ambiguous` (перетокенизация payload непрозрачной
-  обёртки: два соседних «динамических» слова `d={1:` и `2}`).
-- R3. Отказ `ambiguous` советует «Используй явный git commit» и для команд, которые
-  commit не делают. Следующего действия для read-only команды текст не даёт.
-- R4. Mutation guard наследует вердикт R1/R2 (`classify_command` → AMBIGUOUS плюс
-  `_embedded_mutation_candidate`), а затем отказывает `gh api` с динамическим endpoint
-  («dynamic gh api endpoint/option cannot prove safety») и тогда, когда метод доказуемо GET:
-  нет `-X/--method`, нет полей и тела запроса (`-f/-F/--field/--raw-field/--input`), все
-  опции литеральны. GET не меняет состояние ни на каком endpoint, включая `…/merge`.
-
-- R5. Доказательства инертности `sed`/`awk` (`_classify_proven_inert_sed`,
-  `_classify_proven_inert_awk`) применяются только ко всему источнику из одной команды.
-  Если рядом есть `;`, `&&` или `|`, `sed` идёт в общий путь непрозрачного носителя. Там
-  его операнд-файл разбирается как возможная вложенная команда, и путь на `.sh`
-  (`…/commit-command-classifier.test.sh`) даёт `ambiguous`. RED:
-  `sed -n '1,40p' scripts/tests/commit-command-classifier.test.sh; grep -c x f` →
-  `ambiguous`, а та же команда с операндом `f` → `ordinary`.
-
-**Gap.** Сузить «динамику» до того, что shell действительно раскрывает (R1, R2), применять
-доказательства `sed`/`awk` к каждому сегменту (R5), сузить отказ `gh api` до недоказанного
-метода (R4) и исправить тексты отказов (R3). Принцип
-§3.28/§3.32 «не доказано, что инертно, — блок» сохраняется. Литералы в кавычках и
-одиночные скобки инертны по грамматике shell и доказываются разбором, а не догадкой,
-поэтому изменение не требует нового ADR.
-
-## 2. Scope
-
-IN:
-- `.claude/hooks/commit_command_classifier.py`: учёт кавычек при определении динамики
-  слов верхнего уровня; скобки — динамика только в форме brace expansion; общий helper
-  используется везде, где сейчас `_is_dynamic`; доказательства `sed`/`awk` — посегментно,
-  с теми же whitelist программы и опций (запрет редиректов, `-i`, `-f`, `e`/`w`/`r` без
-  изменений).
-- `.claude/hooks/check-repository-mutation.py`: динамический endpoint `gh api` допустим
-  только при доказанном GET (условия R4); при любой динамической опции или наличии
-  метода/полей — прежний отказ.
-- Тексты отказов в `.claude/hooks/check-tests-before-commit.sh` и mutation guard для
-  ambiguous: что не доказано и что сделать (разбить команду, вынести скрипт в файл,
-  для коммита — явный `git commit`).
-- Тесты: `scripts/tests/commit-command-classifier.test.sh`,
-  `scripts/tests/repository-mutation-guard.test.sh` (RED → GREEN).
-- `CHANGELOG.md`, Memory Bank (`activeContext.md`) — одна запись.
-
-OUT (non-goals):
-- Перетокенизация payload непрозрачных обёрток сверх правила R2 (например, `{1,2}` в
-  Python-коде остаётся `ambiguous`).
-- Анализ значений переменных цикла (`$n`) и любые другие источники динамики (`$`,
-  обратная кавычка, глоб без кавычек) — без изменений.
-- Деградированный режим/тайм-ауты (ADR §3.40), dispatcher `pre-bash.sh`, Windows-маршрут.
-- Выпуск/версия — решение оператора после merge.
-
-## 3. Шаги
-
-1. RED: добавить строки O1–O5 и минимальные RED из §1 в табличные тесты; убедиться, что
-   они падают на `main`.
-2. Классификатор: quote-aware признак динамики для слов (токенизатор возвращает слово и
-   признак «содержит активную shell-динамику вне кавычек»), правило brace expansion.
-3. Guard: ветка доказанного GET для `gh api` с динамическим endpoint.
-4. Тексты отказов.
-5. GREEN по таблицам, затем полный `bash scripts/verify-reference.sh`, CI на final HEAD.
-
-## 4. Verification Contract
-
-| AC | Ожидание | Метод |
+| # | Команда | Хук |
 |---|---|---|
-| AC1 | O1–O4 и минимальные RED из R1/R2/R5 → `ordinary` | табличный тест классификатора |
-| AC2 | O5 и `for n in 1 2; do gh api repos/O/R/pulls/$n --jq .title; done` → guard allow | табличный тест guard |
-| AC3 | Все существующие ожидания обоих табличных тестов без изменений | регрессия |
-| AC4 | Остаются `commit`/`ambiguous`: `nice {git,commit} -m x`, `nice {gi,xx}t commit`, `nice ?it commit`, `nice "$A" "$B"`, `nice "$G" commit`, `curl -w "%{a}" "$(git commit -m x)"`, `` nice `echo git` commit ``, незакрытая кавычка; посегментно: `echo a; sed -n 'e git commit' f`, `echo a; sed -i 1d f`, `echo a; sed -n 1p f > out`, `echo a; awk 'BEGIN{system("git commit")}'` | табличный тест классификатора |
-| AC5 | Guard блокирует: `for n in 1; do gh api -X PUT repos/O/R/pulls/$n/merge; done`, `gh api repos/O/R/pulls/$n/merge -f merge_method=squash`, `gh api $OPTS repos/O/R/pulls/1`, `gh api --method "$M" repos/O/R/pulls/$n/merge`, `gh pr merge 1` | табличный тест guard |
-| AC6 | Текст ambiguous-отказа commit-гейта не предписывает `git commit` как единственное действие и называет: разбить команду или вынести скрипт в файл | тест на stderr хука |
-| AC7 | Полный `bash scripts/verify-reference.sh` PASS; CI Linux/macOS/Windows зелёный на final HEAD | deterministic |
+| O1 | `mkdir -p /tmp/x/habr && curl -sS -m 40 -o /tmp/x/habr/article.html -w "%{http_code} %{size_download}\n" https://habr.com/ru/articles/1116592/` | commit-гейт |
+| O2 | `for u in "https://a.b/" "https://c.d/"; do echo "== $u"; curl -sS -m 25 -o /dev/null -w "%{http_code}\n" "$u" 2>&1 \| tail -2; done` | commit-гейт |
+| O3 | `python3 -c "d={1: 2}; print(d)"` (минимизация inline Python сессии) | commit-гейт |
+| O4 | `sed -n '1,40p' scripts/tests/commit-command-classifier.test.sh; grep -c "expect\|assert" scripts/tests/commit-command-classifier.test.sh` | commit-гейт |
+| O5 | `for n in 22 30; do gh api repos/komleff/overgate/pulls/$n --jq .title; done` | mutation guard |
+| O6 | `gh api "repos/komleff/overgate/commits/d9a4b3a/check-runs?per_page=100" --jq '.check_runs[].name'` | mutation guard и commit-гейт |
 
-Edge/error: незакрытая кавычка или ошибка токенизации → `ambiguous` (как сейчас).
-Экранированный символ вне кавычек (`\{`) литерален. `$` и обратная кавычка в двойных
-кавычках остаются динамикой. Invariant: ни один кейс текущих таблиц не меняет класс.
+**As-built** (воспроизведено прямым вызовом `classify_command` / `_check_command`;
+подтверждено Plan Review):
 
-## 5. Риски и rollback
+- R1. `_tokenize` (`commit_command_classifier.py:847`, `shlex` posix) снимает кавычки, а
+  `_DYNAMIC` (`:97`, `[$`*?\[\]{}]`) не различает кавычки. Glob-символы `* ? [ ]` в
+  кавычках литеральны для shell. RED: `curl "x}" "$u"` → ambiguous при `curl "x}" "u"` →
+  ordinary; O6.
+- R2. Скобки считаются динамикой и в словах-данных, хотя shell раскрывает их только в
+  форме brace expansion (`{a,b}`, `{x..y}`). RED: O1, O2, O3 (повторная токенизация
+  payload в `_classify_opaque_wrapper`, `:1324–1368`).
+- R3. Текст отказа ambiguous (`check-tests-before-commit.sh:254–256`) предписывает
+  «явный git commit» и для команд без коммита.
+- R4. `_gh_api_endpoint` (`check-repository-mutation.py:887–890`) отказывает любому
+  динамическому endpoint. Безопасна только узкая форма (B1 Plan Review): неквотированное
+  `$n` проходит word splitting (`n='1/merge -X PUT'` → PUT на merge), а динамическое
+  слово без литерального префикса может само быть опцией (`EP=-XDELETE`). Поэтому O5 в
+  неквотированной форме **остаётся блоком** (решение PM: это не ложная блокировка, а
+  недоказуемая безопасность); исправляется только текст отказа — совет квотировать.
+- R5. Доказательства инертности `sed`/`awk` применяются только к источнику из одной
+  команды. Рядом с `;`, `&&` или `|` `sed` уходит в общий путь непрозрачного носителя; его
+  операнд-путь на `.sh` → `classify_command(payload)` → `name.endswith("sh")` (`:1395`) →
+  `_classify_shell_carrier([])` → ambiguous. RED: O4; та же команда с операндом `f` →
+  ordinary.
 
-- Named risk — fail-open. Митигация: правила взяты из грамматики shell (кавычки, brace
-  expansion), а не из списка «безопасных» команд; негативные контроли AC4/AC5;
-  независимое Code Review по named risk.
+**Gap.** Сузить «динамику» до того, что раскрывает shell и не подставляет программа-носитель
+(R1, R2 с правилом плейсхолдеров), применять доказательства `sed`/`awk` посегментно (R5),
+допустить `gh api` с динамическим endpoint только в доказуемо безопасной форме (R4) и
+исправить тексты отказов (R3). Принцип ADR §3.30 «ambiguous → block» сохраняется: сужение
+идёт доказательством, а не догадкой, поэтому новый ADR не нужен. Ветка GET для `gh api` —
+изменение политики guard, фиксируется в `CHANGELOG.md`.
+
+## 2. Правила (HOW, нормативно для реализации)
+
+**P1. Кавычки (R1).** Признак динамики слова вычисляется по исходному тексту с учётом
+кавычек текущего уровня разбора: `$` и обратная кавычка активны вне кавычек и в двойных
+кавычках; `* ? [ ]` активны только вне кавычек; экранированный символ вне кавычек
+литерален; `$'…'` и `$"…"` считаются динамикой. Вложенные строки (payload непрозрачной
+обёртки, `env -S`, значение alias, `eval`, xargs) пересчитывают признак по своим
+кавычкам и не наследуют «в кавычках» снаружи (A1). Сигнатура `_tokenize` не меняется
+(её использует guard); quote-aware сканер слов — новая функция в общем модуле
+`.claude/hooks/shell_grammar.py`, без копии в классификаторе (A2, канон single-source).
+
+**P2. Скобки (R2) и плейсхолдеры (B2).** В слове-данном `{`/`}` — динамика только при
+неквотированной форме brace expansion (`{…,…}` или `{x..y}`). В позиции исполняемого
+кандидата — head в `_classify_execution_candidates`, executable в `_classify_simple`,
+target у `builtin`/`command`/`exec`/`env` — слово остаётся динамикой **независимо от
+кавычек**, если после снятия кавычек оно плейсхолдер: `{…}` целиком, с путь-префиксом,
+оканчивающимся на `/`, и/или суффиксом `.exe`. `find -exec {}`, `parallel {}`, `fd -x {}`
+подставляют путь во время исполнения, для них скобка не литеральна.
+
+**P3. Посегментный sed/awk (R5).** Те же whitelist программы и опций, но применяются к
+каждому простому сегменту (разделители `;`, `&&`, `||`, `|`, перевод строки). Сегмент с
+редиректом, `-i`, `-f`, `e`/`w`/`r` в программе — не доказан, как сейчас. Пайп из `sed` в
+носитель (`| sh`, `| xargs git`) классифицируется по правому сегменту, как сейчас.
+
+**P4. `gh api` с динамическим endpoint (R4, B1).** Разрешается, только если выполнены все
+условия:
+- динамическое слово ровно одно, и это endpoint;
+- оно начинается с литерального символа, отличного от `-`;
+- все `$`, `` ` ``, `$(` в нём внутри двойных кавычек; неквотированных glob-символов нет;
+- нет `-X`/`--method` в любой форме (`-XPUT`, `--method=…`);
+- нет `-f`, `-F`, `--field`, `--raw-field`, `--input` в любой форме;
+- прочие опции только из allowlist вывода: `--jq`/`-q`, `--template`/`-t`, `--paginate`,
+  `--slurp`, `--silent`, `--include`/`-i`, `--verbose`; `-H` не допускается;
+- все прежние литеральные проверки (merge-regex, GraphQL, protected ref) действуют
+  дальше, поэтому `gh api "…/pulls/$n/merge"` остаётся блоком.
+
+Иначе — прежний отказ, с текстом: «endpoint с неквотированной переменной не доказан;
+заключи endpoint в двойные кавычки и не передавай метод/поля».
+
+**P5. Тексты отказов (R3).** Отказ ambiguous commit-гейта называет: разбить команду на
+простые шаги, вынести скрипт в файл и запустить его по пути; для коммита — явный
+`git commit`. Тексты прочих отказов guard не меняются (уменьшение scope, A5).
+
+## 3. Scope
+
+IN: `.claude/hooks/shell_grammar.py`, `.claude/hooks/commit_command_classifier.py`,
+`.claude/hooks/check-repository-mutation.py` (ветка P4 и её текст),
+`.claude/hooks/check-tests-before-commit.sh` (P5); тесты
+`scripts/tests/commit-command-classifier.test.sh`,
+`scripts/tests/repository-mutation-guard.test.sh`, `scripts/tests/commit-gate.test.py`,
+дифференциальная проверка против живого bash (A3) по образцу
+`scripts/tests/shell-grammar-single-source.test.sh` §2; `CHANGELOG.md`,
+`.memory-bank/activeContext.md` (одна запись); `.bd-intents/ccr-a5d4aaca-oxralz.jsonl`
+(A6).
+
+OUT: анализ значений переменных цикла; неквотированный динамический endpoint `gh api`;
+`{1,2}` и другие формы brace expansion в коде внутри payload (остаются ambiguous);
+существующие пробелы guard из A6; деградированный режим (§3.40), `pre-bash.sh`,
+Windows-маршрут, `shell_comment_parser.py`/merge-ready gate; выпуск и версия — решение
+оператора после merge.
+
+## 4. Шаги
+
+1. RED: строки AC1/AC2 в табличных тестах падают на `main`; AC4/AC5 зелёные на `main`
+   (контроли, которые обязаны остаться зелёными).
+2. `shell_grammar.py`: quote-aware сканер слов (P1).
+3. Классификатор: P1, P2, P3.
+4. Guard: P4.
+5. Тексты P5.
+6. Дифференциальный тест против bash со stub `git` в `PATH` для контролей AC4: если bash
+   исполнил `commit`, вердикт обязан быть не ordinary.
+7. GREEN, затем полный `bash scripts/verify-reference.sh`, CI на final HEAD.
+
+## 5. Verification Contract
+
+Все строки ниже вносятся в тесты буквально.
+
+**AC1 — классификатор, ожидается `ordinary`:** O1, O2, O3, O4, O6;
+`curl -w "%{a} %{b}" https://h/`; `curl -w "%{c}" "$u"`; `curl "x}" "$u"`;
+`echo a; sed -n '1,40p' x.sh`; `sed -n '1,40p' x.sh | head -20`.
+
+**AC2 — guard, ожидается allow:** O6;
+`for n in 1 2; do gh api "repos/O/R/pulls/$n" --jq .title; done`;
+`gh api repos/O/R/pulls/"$n" --jq .title`;
+`gh api "repos/O/R/pulls/$n" --paginate --jq '.[].sha'`.
+
+**AC3 — регрессия:** все существующие ожидания `commit-command-classifier.test.sh`,
+`repository-mutation-guard.test.sh` (включая `-X GET …/pulls/1/merge` → block) и
+`commit-gate.test.py` без изменений.
+
+**AC4 — классификатор, ожидается не `ordinary`:**
+- скобки и glob: `nice {git,commit} -m x`; `nice {gi,xx}t commit`; `nice {"git","commit"} -m x`;
+  `nice {'git','commit'} -m x`; `nice {"gi"t,commit} -m x`; `nice {g..g}it commit`;
+  `nice ?it commit`;
+- динамика: `nice "$A" "$B"`; `nice "$G" commit`; `` nice `echo git` commit ``;
+  `nice $'\x67it' commit`; `nice $"git" commit`; `curl -w "%{a}" "$(git commit -m x)"`;
+  `awk "{print \\$1}" README.md`; незакрытая кавычка `nice "git commit`;
+- плейсхолдеры: `find /usr/bin -inum 1234 -exec {} commit -m x \;`;
+  `find /usr/bin -name 'gi?' -exec '{}' commit -m x \;`;
+  `find /usr/bin -name gi\? -execdir {} commit -m x +`;
+  `cd /usr/bin && find . -name 'gi?' -exec /usr/bin/{} commit -m x \;`;
+  `ls /usr/bin | grep -x gi. | parallel {} commit -m x`; `parallel {1} commit -m x ::: /usr/bin/gi?`;
+  `fd -x {} commit -m x`;
+- вложенные уровни: `env -S '${G} commit -m x'`; `env -S '"${G}" commit -m x'`;
+  `parallel '$G commit' ::: -m`; `watch 'g?t commit -m x'`;
+- посегментный sed: `echo a; sed -i 1d x.sh`; `echo a; sed -n 1p x.sh > out`;
+  `echo a; sed -n 1w out x.sh`; `sed -n 1p x.sh | sh`; `sed -n 1p x.sh | xargs git`;
+  `sed -n '1p;5p' x.sh && git commit -m x` (→ `commit`);
+  `echo a; sed -n 'e git commit' f`; `echo a; awk 'BEGIN{system("git commit")}'`.
+
+**AC5 — guard, ожидается block:** O5; `n='1/merge -X PUT'; gh api repos/O/R/pulls/$n`;
+`n='1/merge -XPUT'; gh api repos/O/R/pulls/$n --jq .sha`;
+`gh api repos/O/R/pulls/$(printf '1/merge -X PUT')`;
+`EP=-XDELETE; gh api "$EP" repos/O/R/git/refs/heads/main`;
+`gh api "$A" "repos/O/R/pulls/$n"`; `gh api $EP`; `gh api "$EP"`;
+`gh api "repos/O/R/pulls/$n" --method=PUT`; `gh api "repos/O/R/pulls/$n" -XPUT`;
+`gh api "repos/O/R/pulls/$n" --input b.json`; `gh api "repos/O/R/pulls/$n" -F x=@f`;
+`gh api "repos/O/R/pulls/$n" --raw-field=x=y`; `gh api "repos/O/R/pulls/$n/merge"`;
+`gh api "repos/O/R/pulls/$n" -H 'X-HTTP-Method-Override: PUT'`;
+`for n in 1; do gh api -X PUT "repos/O/R/pulls/$n/merge"; done`; `gh pr merge 1`.
+
+**AC6 — тексты:** в `commit-gate.test.py` рядом с `test_ambiguous_blocks_without_suite`
+stderr ambiguous-отказа содержит указание разбить команду и вынести скрипт в файл; в
+`repository-mutation-guard.test.sh` отказ O5 содержит совет заключить endpoint в
+двойные кавычки.
+
+**AC7 — дифференциальный:** для каждого контроля AC4, который bash способен исполнить
+в песочнице со stub `git`, факт исполнения `commit` влечёт вердикт не `ordinary`.
+
+**AC8 — deterministic:** полный `bash scripts/verify-reference.sh` PASS; CI Linux/macOS/
+Windows зелёный на final HEAD.
+
+Edge/error: ошибка токенизации → ambiguous (как сейчас). Invariant: ни один кейс AC3 не
+меняет класс.
+
+## 6. Риски и rollback
+
+- Named risk — fail-open. Митигация: правила P1–P4 выводятся из грамматики shell и
+  семантики носителей; плейсхолдеры исполнителей исключены из сужения; негативные
+  контроли AC4/AC5 и дифференциальный тест AC7; независимое Code Review по named risk.
 - Rollback: revert коммитов PR; guard возвращается к прежней строгости, данные не
   затрагиваются.
 
-## 6. Бюджет проверок (CRITICAL, 6)
+## 7. Вне scope, в Beads (A6)
 
-Plan Review → QA → Code Review → affected QA → scoped re-review (резерв 1).
+Существующие на `main` пробелы guard и классификатора (не вносятся этим PR):
+`nice "$G" push origin main`, `find /usr/bin -inum 1 -exec {} push origin main \;`,
+`ls | parallel {} pr merge 1` (динамический executable guard проверяет только в
+`words[0]`, `check-repository-mutation.py:1192–1201`); классификатор даёт ordinary для
+`python3 -c "import os; os.system('gi* commit -m x')"`. Заявка pending в
+`.bd-intents/ccr-a5d4aaca-oxralz.jsonl`.
+
+## 8. Бюджет проверок (CRITICAL, 6)
+
+Использовано: Plan Review (1). Scoped re-review плана — в той же сессии ревьюера (не
+новый запуск). Далее: QA (2), Code Review (3), affected QA (4), scoped re-review (5),
+резерв (6).
