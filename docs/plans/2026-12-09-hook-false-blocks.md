@@ -1,7 +1,7 @@
 ---
 title: "Ложные блокировки read-only команд в commit-гейте и repository-mutation guard"
 status: draft
-version: "0.7"
+version: "0.8"
 date: 2026-12-09
 tags: [overgate, hooks, guard, false-positive, critical]
 related:
@@ -49,6 +49,13 @@ v0.6 → scoped re-review `CHANGES_REQUIRED` (J1 BLOCKER: P2 собирает з
 `run-python.sh -I … "$N"` стали бы ambiguous). v0.7: P2 убран из scope, R8/N5 — в Beads
 (§7); регрессии `python3 -I` в AC1. По уточнению оператора 2026-12-09 («улучшаем версию
 OverGate Slipstream RC») добавлена граница выпуска `v5.0.0-rc.4` (§3, AC9).
+v0.7 → внутренний scoped re-review `PLAN_READY` (1 ADVISORY: строка Invariant).
+Внешнее Plan Review оператора (GPT-6/Codex, комментарий PR #31 по v0.6)
+`CHANGES_REQUIRED`: B1 — общее правило R6 переводит 20 защитных ожиданий в ordinary, а
+остаточный риск принимает оператор (ADR §3.28); B2 — нет сквозной проверки через
+диспетчер. v0.8: узкое P3 (P3a посегментный sed/awk по сырому тексту, P3b `rm`, P3c
+`run-python.sh` ≡ `python3`), AC3 снова «без изменений» (все 334), §6 без принятых
+ослаблений, AC10 — сквозной RED/GREEN через `pre-bash.sh` с явным частичным O6.
 
 ## 1. Источник и gap
 
@@ -106,13 +113,15 @@ OverGate Slipstream RC») добавлена граница выпуска `v5.0
   `python3 script.py "$ARG"` уже `ordinary` (существующий тест), а `./x.sh` — ambiguous.
   RED (og-24y и сессия): `rm scripts/diag-commit-tier-windows.sh`,
   `.claude/tools/run-python.sh -I scripts/install-overgate.py network-diagnose --probe push-dry-run`,
-  `./scripts/x.sh`, `scripts/x.sh --flag`. Модель правила «оболочка — имя на `sh`, но не на
-  `.sh`» дала `ordinary` для всех RED R5/R6 и сохранила `commit`/`ambiguous` у контролей
-  (`/tmp/…/model_r6`, сессия PM).
+  `./scripts/x.sh`, `scripts/x.sh --flag`. Общее правило «файл `*.sh` — не оболочка»
+  отклонено в v0.8 (внешнее Plan Review оператора, B1): оно переводит 20 существующих
+  защитных ожиданий в ordinary, включая исполняющие `sed … e`, а принять такой остаточный
+  риск может только оператор (ADR §3.28). Взято узкое P3 — только доказуемо инертные
+  случаи; `./x.sh` и прочий запуск скрипта `*.sh` остаются ambiguous.
 - R7 (вне scope). `git grep` всегда ambiguous: `-O`/`--open-files-in-pager` запускает
   команду. Остаток og-24y, §7.
 
-**Gap.** Перестать считать скрипт `*.sh` оболочкой (R5, R6),
+**Gap.** Снять ложные блоки R5/R6 только в доказуемо инертных случаях (узкое P3),
 допустить `gh api` с динамическим endpoint только в доказуемо безопасной форме (R4) и
 исправить тексты отказов (R3). Принцип ADR §3.30 «ambiguous → block» сохраняется: сужение
 идёт доказательством, а не догадкой, поэтому новый ADR не нужен. Ветка GET для `gh api` —
@@ -137,12 +146,26 @@ OverGate Slipstream RC») добавлена граница выпуска `v5.0
 модели носителей нельзя отличить флаг без значения (`python3 -I`) от строки подстановки
 (`parallel -I {x}`). Классификатор `-I`/`--replace`/`--rpl` не меняет.
 
-**P3. Скрипт `*.sh` — не оболочка (R5, R6).** Носителем shell считается executable, имя
-которого оканчивается на `sh`, но не на `.sh` (`sh`, `bash`, `zsh`, `dash`, `ssh`, `fish` —
-как сейчас). Файл `*.sh` классифицируется как прочий executable (общий путь непрозрачной
-обёртки), как `python3 script.py`. Доказательства `sed`/`awk` не меняются; комментарий
-над `_NON_CARRIER_COMMANDS` о sed как носителе обновляется под фактическую семантику
-(M3).
+**P3. Узкие доказательства инертности (R5, R6; v0.8, B1 внешнего ревью).** Правило
+`name.endswith("sh")` не меняется. Добавляются три доказуемо инертных случая:
+- **P3a. Посегментное доказательство `sed`/`awk`.** Существующие
+  `_classify_proven_inert_sed`/`_classify_proven_inert_awk` применяются к **исходному
+  тексту** каждого простого сегмента, а не только ко всему источнику. Сегменты — по
+  существующим `_segments`/`_COMMAND_SEPARATORS` (включая `&`, `|&`, скобки); сегмент с
+  редиректом, подстановкой, `-i`, `-f`, `e`/`w`/`r`, программой не в одинарных кавычках
+  остаётся без доказательства, как сейчас. Квотирование слов не восстанавливается из
+  токенов: проверяется сырой текст сегмента.
+- **P3b. `rm` не исполняет операнды.** `rm` с любыми операндами → ordinary в классификаторе
+  (вложенные подстановки классифицируются отдельно, как сейчас). В `_NON_CARRIER_COMMANDS`
+  `rm` не добавляется: этот список отключает скан guard по argv.
+- **P3c. Доверенный лаунчер проекта.** `run-python.sh` (basename) классифицируется как
+  `python3` с теми же аргументами: это обёртка проекта, которая только выбирает
+  интерпретатор Python (`.claude/tools/run-python.sh`).
+
+Модель P3a–P3c (сессия PM) сохраняет все 334 ожидания таблицы классификатора.
+Единственное расхождение модели (`sed -n "1,5p" a.sh`) — артефакт переквотирования
+токенов, его исключает требование «сырой текст сегмента». Комментарий над
+`_NON_CARRIER_COMMANDS` о sed как носителе уточняется (M3).
 
 **P4. `gh api` с динамическим endpoint (R4, B1).** Разрешается, только если выполнены все
 условия:
@@ -187,7 +210,8 @@ IN: `.claude/hooks/shell_grammar.py`, `.claude/hooks/commit_command_classifier.p
 OUT: учёт кавычек (R1) и сужение скобок (R2) в классификаторе — O1–O3, O6 в commit-гейте,
 `curl -w "%{…}"`, URL с `?`, jq-фильтры, словари в inline Python — отдельная задача §7
 (модель носителей); анализ значений переменных цикла; неквотированный динамический endpoint `gh api`;
-посегментные доказательства `sed`/`awk` (не нужны после P3); `git grep` (R7);
+общее правило «`*.sh` — не оболочка» (отклонено, B1 внешнего ревью); запуск скриптов
+`*.sh` (`./x.sh`) остаётся ambiguous; `git grep` (R7);
 существующие пробелы guard из §7; деградированный режим (§3.40), `pre-bash.sh`,
 Windows-маршрут, `shell_comment_parser.py`/merge-ready gate; публикация тега и
 pre-release `v5.0.0-rc.4` — оператор после merge; перенос в Stable `release/4.0.x` —
@@ -198,14 +222,15 @@ pre-release `v5.0.0-rc.4` — оператор после merge; перенос 
 1. RED: строки AC1/AC2 в табличных тестах падают на `main`; AC4/AC5 зелёные на `main`
    (контроли, которые обязаны остаться зелёными).
 2. `shell_grammar.py`: quote-aware сканер слов (P1, используется только guard).
-3. Классификатор: P3 (признак динамики не меняется).
+3. Классификатор: P3a–P3c (признак динамики не меняется).
 4. Guard: P4 и признак кавычек для слов `gh api` (сканер из шага 2 по сырому тексту
    сегмента); остальные вызовы `parser._is_dynamic` в guard не меняются.
 5. Тексты P5.
 6. Дифференциальный тест против bash со stub `git` в `PATH` для контролей AC4: если bash
    исполнил `commit`, вердикт обязан быть не ordinary.
 7. Граница выпуска `v5.0.0-rc.4` (§3), CHANGELOG, Memory Bank.
-8. GREEN, затем полный `bash scripts/verify-reference.sh`, CI на final HEAD.
+8. Сквозной тест через диспетчер (AC10): RED на `main`, GREEN на HEAD.
+9. GREEN, затем полный `bash scripts/verify-reference.sh`, CI на final HEAD.
 
 ## 5. Verification Contract
 
@@ -213,15 +238,14 @@ pre-release `v5.0.0-rc.4` — оператор после merge; перенос 
 
 **AC1 — классификатор, ожидается `ordinary`:** O4;
 регрессия `-I`/`-J` (J1, K2): `python3 -I x.py "$x"`;
-`.claude/tools/run-python.sh -I .claude/tools/publish-pr-comment.py "$N" body.md` (ещё и P3);
+`.claude/tools/run-python.sh -I .claude/tools/publish-pr-comment.py "$N" body.md` (P3c);
 `curl -I https://h/`; `curl https://h/ -I`; `curl -O -J https://h/f`; `cc -I inc inc/x.c`;
-`echo a; sed -n '1,40p' x.sh`; `sed -n '1,40p' x.sh | head -20`;
-og-24y и R6: `rm scripts/diag-commit-tier-windows.sh`;
-`.claude/tools/run-python.sh -I scripts/install-overgate.py network-diagnose --probe push-dry-run`;
-`./scripts/x.sh`; `scripts/x.sh --flag`;
+P3a: `echo a; sed -n '1,40p' x.sh`; `sed -n '1,40p' x.sh | head -20`;
+P3b (og-24y): `rm scripts/diag-commit-tier-windows.sh`;
+`rm -f scripts/diag-commit-tier-windows.sh other.txt`;
+P3c (og-24y): `.claude/tools/run-python.sh -I scripts/install-overgate.py network-diagnose --probe push-dry-run`;
 защита от регрессии `--template`: `gh api repos/o/r/pulls/1 --template '{{.state}}'`;
-`gh api repos/o/r/pulls/1 --template='{{.state}}'`;
-аналогия P3 (с комментарием в таблице): `nice ./x.sh commit`; `./b.sh -c "$C"`.
+`gh api repos/o/r/pulls/1 --template='{{.state}}'`.
 
 **AC2 — guard, ожидается allow:** O6;
 `for n in 1 2; do gh api "repos/O/R/pulls/$n" --jq .title; done`;
@@ -230,20 +254,9 @@ og-24y и R6: `rm scripts/diag-commit-tier-windows.sh`;
 
 **AC3 — регрессия:** все существующие ожидания `commit-command-classifier.test.sh`,
 `repository-mutation-guard.test.sh` (включая `-X GET …/pulls/1/merge` → block) и
-`commit-gate.test.py` без изменений, **кроме 20 намеренных смен** ambiguous → ordinary
-в `commit-command-classifier.test.sh` (строки ~366–383, 526, 528, 529; причина — P3, см.
-§6): `sed -e 'e gh pr merge 1' file.sh`; `sed -n 's/a/b/e' file.sh`;
-`sed -n 's/a/b/w out.txt' file.sh`; `sed -n '1w out.txt' file.sh`;
-`sed -n '1W out.txt' file.sh`; `sed -n '1r other.txt' file.sh`;
-`sed -n '1R other.txt' file.sh`; `sed -f script.sed file.sh`;
-`sed --file=script.sed file.sh`; `sed -i 's/a/b/' file.sh`;
-`sed --in-place 's/a/b/' file.sh`; `sed -s -n '1,5p' a.sh b.sh`; `sed -n "1,5p" a.sh`;
-`sed -n "$RANGE" a.sh`; `sed -n '{1,5p}' a.sh`; `sed -n '1,5!p' a.sh`;
-`sed -n '1,5p' -i a.sh`; `./cp b.sh d/`; `future-wrapper b.sh d/`; `./x.sh`. Каждая
-смена — отдельной правкой строки таблицы с комментарием «P3/R6». Мутационная проверка
-доказательства sed (~строка 590, сейчас операнд `file.sh`) переводится на операнд, при
-котором без доказательства sed вердикт — ambiguous; базовый вердикт без мутации обязан
-отличаться от мутированного.
+`commit-gate.test.py` **без изменений** — все 334 ожидания таблицы классификатора,
+включая строки ~366–383, 526–529 (`sed … e/w/r/-f/-i` с операндом `*.sh`, `./cp b.sh d/`,
+`future-wrapper b.sh d/`, `./x.sh` → ambiguous) и мутационную проверку ~строки 590.
 
 **AC4 — классификатор, ожидается не `ordinary`:**
 - скобки и glob: `nice {git,commit} -m x`; `nice {gi,xx}t commit`; `nice {"git","commit"} -m x`;
@@ -272,7 +285,14 @@ og-24y и R6: `rm scripts/diag-commit-tier-windows.sh`;
   `parallel -I '[x]' '[x]' commit -m x ::: /usr/bin/gi?`; `xargs -I {x} {x} commit -m x`;
 - вложенные уровни: `env -S '${G} commit -m x'`; `env -S '"${G}" commit -m x'`;
   `parallel '$G commit' ::: -m`; `watch 'g?t commit -m x'`;
-- скрипты и носители (P3): `./x.sh -c 'git commit -m x'`; `./x.sh git commit -m x`;
+- узкое P3 (защита): `./scripts/x.sh`; `scripts/x.sh --flag`; `nice ./x.sh commit`;
+  `./b.sh -c "$C"`; `echo a; sed -i 1d x.sh`; `echo a; sed -n 1p x.sh > out`;
+  `echo a; sed -n 1w out x.sh`; `echo a; sed -n "1,5p" a.sh`;
+  `echo a; sed -e 'e gh pr merge 1' file.sh`; `sed -n '1,5p' a.sh && sed -n 's/a/b/e' b.sh`;
+  `rm $(git commit -m x)` (→ `commit`); `rm -f x; git commit -m x` (→ `commit`);
+  `.claude/tools/run-python.sh -c 'import os; os.system("git commit -m x")'`;
+  `.claude/tools/run-python.sh -I x.py git commit -m x`;
+- скрипты и носители: `./x.sh -c 'git commit -m x'`; `./x.sh git commit -m x`;
   `sed -n 1p x.sh | sh`; `sed -n 1p x.sh | xargs git`; `bash -c 'git commit -m x'`
   (→ `commit`); `x.sh $(git commit -m x)` (→ `commit`); `$S.sh commit`;
   `sed -n '1p;5p' x.sh && git commit -m x` (→ `commit`);
@@ -309,6 +329,23 @@ Windows зелёный на final HEAD.
 не содержит `5.0.0-rc.3` как текущую версию (история в CHANGELOG/ADR допустима);
 `install-distribution.test.py` проходит с `manifest_version == '5.0.0-rc.4'`.
 
+**AC10 — сквозной через диспетчер (B2 внешнего ревью).** Тест запускает реальный
+`.claude/hooks/pre-bash.sh` с payload PreToolUse в изолированной фикстуре (временный
+репозиторий-копия хуков, без сети и без запуска тяжёлого suite) и фиксирует итоговое
+решение диспетчера и то, какие проверки реально исполнились (guard, commit-гейт).
+- RED на `main` → GREEN (allow) на HEAD, полностью: O4;
+  `.claude/tools/run-python.sh -I .claude/tools/publish-pr-comment.py "$N" body.md`;
+  `rm scripts/diag-commit-tier-windows.sh`;
+  `for n in 1 2; do gh api "repos/O/R/pulls/$n" --jq .title; done` (чтение GitHub API:
+  guard allow по P4, commit-гейт ordinary уже на `main`).
+- Частичный результат, явно: O6 — guard allow (P4/P1), commit-гейт по-прежнему блокирует
+  (R1 вне scope); итог диспетчера — block с текстом P5.
+- Block и на `main`, и на HEAD (обязательные отрицательные контроли изменённой
+  поверхности): `echo a; sed -e 'e gh pr merge 1' file.sh`; `./scripts/x.sh`;
+  `.claude/tools/run-python.sh -I x.py git commit -m x`;
+  `gh api "repos/O/R/pulls/$n" -XPUT`; `n='1/merge -X PUT'; gh api repos/O/R/pulls/$n`;
+  `gh api --method DELETE "repos/{owner}/{repo}/git/refs/heads/{branch}"`.
+
 Edge/error: ошибка токенизации → ambiguous (как сейчас). Invariant: ни один кейс AC3 не
 меняет класс.
 
@@ -318,15 +355,9 @@ Edge/error: ошибка токенизации → ambiguous (как сейча
   семантики носителей; классификатор признак динамики не меняет, скобки и кавычки не
   сужаются (stop-loss); негативные
   контроли AC4/AC5 и дифференциальный тест AC7; независимое Code Review по named risk.
-- Принятое ослабление (M1, решение PM по оценке Plan Review). После P3 команды `sed` с
-  программой `e`/`s///e`/`w`/`r`/`-f`/`-i` и операндом `*.sh` становятся ordinary — так же,
-  как на `main` уже ordinary с любым другим операндом (`sed -n 's/a/b/e' f`,
-  `sed -f script.sed f`). Их прежний ambiguous держался только на совпадении «операнд
-  оканчивается на `.sh`», а не на доказательстве. Аналогично `nice ./x.sh commit`,
-  `./b.sh -c "$C"` переходят в класс уже ordinary `python3 script.py "$ARG"`,
-  `./runner -c "$C"`: классификатор ловит вызов git, а не содержимое скриптов.
-  Ужесточение sed («недоказанная программа → ambiguous») отклонено: оно добавит ложные
-  блоки на частый `sed -i 's/a/b/' f`. Новый риск этим PR не вводится.
+- Принятых ослаблений нет (v0.8). Вариант v0.4–v0.7 с 20 сменами ожиданий отклонён по B1
+  внешнего ревью: принимать такой остаточный риск — решение оператора (ADR §3.28), а узкое
+  P3 решает те же пользовательские случаи без него.
 - Rollback: revert коммитов PR; guard возвращается к прежней строгости, данные не
   затрагиваются.
 
