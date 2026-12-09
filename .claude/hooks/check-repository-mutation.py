@@ -1457,7 +1457,23 @@ def _check_command(
     return None
 
 
+def _utf8_stderr() -> None:
+    """Писать причину отказа в UTF-8 независимо от кодировки консоли.
+
+    Текст отказа P4 содержит кириллицу. Без PYTHONIOENCODING (Windows без UTF-8 mode,
+    локаль C) stderr Python пишет в ANSI code page или ASCII с backslashreplace, и
+    совет доходил как `\\uXXXX`. Прежние причины guard были ASCII и этого не выявляли.
+    Вердикт и код возврата не меняются; при неудаче перенастройки вывод остаётся прежним.
+    """
+
+    try:
+        sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
+    except (AttributeError, ValueError, OSError):
+        pass
+
+
 def main() -> int:
+    _utf8_stderr()
     raw = sys.stdin.read()
     try:
         reason = _check_command(_payload_command(raw))

@@ -356,6 +356,16 @@ expect_allow "quoted dynamic endpoint with paginate" \
 expect_block_reason "O5 unquoted dynamic endpoint" \
   'for n in 22 30; do gh api repos/komleff/overgate/pulls/$n --jq .title; done' \
   "заключи endpoint в двойные кавычки"
+# AC6 и на Windows: без PYTHONIOENCODING stderr Python пишет в ANSI code page, и кириллица
+# отказа уходила как `\uXXXX` (CI windows-commit-tier). То же условие на macOS/Linux задаёт
+# локаль C без UTF-8 mode; совет обязан дойти читаемым UTF-8, без `\u`-последовательностей.
+O5_ANSI_OUT="$(payload 'for n in 22 30; do gh api repos/komleff/overgate/pulls/$n --jq .title; done' | \
+  env -u PYTHONIOENCODING LC_ALL=C LANG=C PYTHONCOERCECLOCALE=0 PYTHONUTF8=0 "$RUNNER" "$HOOK" 2>&1)"
+case "$O5_ANSI_OUT" in
+  *'\u0'*) printf 'FAIL O5 refusal escaped without UTF-8 stderr: %s\n' "$O5_ANSI_OUT" >&2; fail=$((fail+1)) ;;
+  *"заключи endpoint в двойные кавычки"*) printf 'PASS O5 refusal readable without UTF-8 stderr\n'; pass=$((pass+1)) ;;
+  *) printf 'FAIL O5 refusal without UTF-8 stderr: %s\n' "$O5_ANSI_OUT" >&2; fail=$((fail+1)) ;;
+esac
 expect_block "word splitting into PUT" "n='1/merge -X PUT'; gh api repos/O/R/pulls/\$n"
 expect_block "word splitting into joined PUT" "n='1/merge -XPUT'; gh api repos/O/R/pulls/\$n --jq .sha"
 expect_block "unquoted command substitution endpoint" "gh api repos/O/R/pulls/\$(printf '1/merge -X PUT')"
