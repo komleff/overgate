@@ -1,7 +1,7 @@
 ---
 title: "Ложные блокировки read-only команд в commit-гейте и repository-mutation guard"
 status: draft
-version: "0.2"
+version: "0.3"
 date: 2026-12-09
 tags: [overgate, hooks, guard, false-positive, critical]
 related:
@@ -22,8 +22,14 @@ related:
 Поручение оператора 2026-12-09: «Выполни эту задачу здесь: Fix false blocks in Bash
 commit/mutation hooks». Draft PR #31.
 
+Beads: og-24y «Классификатор гейта коммита: ложные блокировки безобидных команд» (open,
+2026-11-10) — этот PR закрывает его основной класс; остаток — §7.
+
 История: v0.1 → Plan Review `CHANGES_REQUIRED` (3 BLOCKER, 6 ADVISORY). v0.2 закрывает
-B1–B3, принимает A1–A5, A6 выносится в Beads (§7).
+B1–B3, принимает A1–A5, A6 выносится в Beads (§7). v0.2 → scoped re-review
+`CHANGES_REQUIRED` (N1, N2 BLOCKER; N3–N5 ADVISORY). v0.3: плейсхолдер по содержимому
+скобок (N1), скобки у `gh` в guard остаются динамикой (N2, N3), R6 заменяет посегментный
+sed/awk (P3 удалён, N4 снят), корпус og-24y в AC1, N5 и остаток og-24y — §7.
 
 ## 1. Источник и gap
 
@@ -66,9 +72,19 @@ B1–B3, принимает A1–A5, A6 выносится в Beads (§7).
   операнд-путь на `.sh` → `classify_command(payload)` → `name.endswith("sh")` (`:1395`) →
   `_classify_shell_carrier([])` → ambiguous. RED: O4; та же команда с операндом `f` →
   ordinary.
+- R6. Общая причина R5 и части og-24y: `name.endswith("sh")` (`:1407`) считает любой
+  файл `*.sh` интерпретатором shell. Скрипт `x.sh` — исполняемый файл, а не оболочка;
+  `python3 script.py "$ARG"` уже `ordinary` (существующий тест), а `./x.sh` — ambiguous.
+  RED (og-24y и сессия): `rm scripts/diag-commit-tier-windows.sh`,
+  `.claude/tools/run-python.sh -I scripts/install-overgate.py network-diagnose --probe push-dry-run`,
+  `./scripts/x.sh`, `scripts/x.sh --flag`. Модель правила «оболочка — имя на `sh`, но не на
+  `.sh`» дала `ordinary` для всех RED R5/R6 и сохранила `commit`/`ambiguous` у контролей
+  (`/tmp/…/model_r6`, сессия PM).
+- R7 (вне scope). `git grep` всегда ambiguous: `-O`/`--open-files-in-pager` запускает
+  команду. Остаток og-24y, §7.
 
 **Gap.** Сузить «динамику» до того, что раскрывает shell и не подставляет программа-носитель
-(R1, R2 с правилом плейсхолдеров), применять доказательства `sed`/`awk` посегментно (R5),
+(R1, R2 с правилом плейсхолдеров), перестать считать скрипт `*.sh` оболочкой (R5, R6),
 допустить `gh api` с динамическим endpoint только в доказуемо безопасной форме (R4) и
 исправить тексты отказов (R3). Принцип ADR §3.30 «ambiguous → block» сохраняется: сужение
 идёт доказательством, а не догадкой, поэтому новый ADR не нужен. Ветка GET для `gh api` —
@@ -85,18 +101,29 @@ B1–B3, принимает A1–A5, A6 выносится в Beads (§7).
 (её использует guard); quote-aware сканер слов — новая функция в общем модуле
 `.claude/hooks/shell_grammar.py`, без копии в классификаторе (A2, канон single-source).
 
-**P2. Скобки (R2) и плейсхолдеры (B2).** В слове-данном `{`/`}` — динамика только при
+P1 меняет признак динамики **только в классификаторе**. В guard (N2, N3) прежняя
+семантика `parser._is_dynamic` сохраняется везде, кроме слов `gh api` в ветках P4 и O6:
+там guard берёт признак кавычек тем же сканером из `shell_grammar.py` по сырому тексту
+сегмента, и только для `$`, обратной кавычки и `* ? [ ]`. Скобки в словах `gh`
+(endpoint и значения `-f`/`-F`/`--field`/`--raw-field`) остаются динамикой независимо от
+кавычек: `gh` сам подставляет `{owner}`, `{repo}`, `{branch}`, а `{branch}` может быть
+`main`. Правило P2 в guard не действует.
+
+**P2. Скобки (R2) и плейсхолдеры (B2, N1).** В слове-данном `{`/`}` — динамика только при
 неквотированной форме brace expansion (`{…,…}` или `{x..y}`). В позиции исполняемого
 кандидата — head в `_classify_execution_candidates`, executable в `_classify_simple`,
 target у `builtin`/`command`/`exec`/`env` — слово остаётся динамикой **независимо от
-кавычек**, если после снятия кавычек оно плейсхолдер: `{…}` целиком, с путь-префиксом,
-оканчивающимся на `/`, и/или суффиксом `.exe`. `find -exec {}`, `parallel {}`, `fd -x {}`
-подставляют путь во время исполнения, для них скобка не литеральна.
+кавычек, префикса и суффикса**, если после снятия кавычек в нём есть пара `{…}` с
+содержимым-плейсхолдером: пустым либо по грамматике подстановок `parallel`/`fd` —
+`[0-9]*` с необязательным `.`, `/`, `//`, `/.`, `#`, `%`, `+/`, `+.`, `..`, `...`, либо
+`=…=`. `find -exec`/`-execdir`/`-ok` заменяет `{}` в любом месте аргумента, `parallel` и
+`fd -x` подставляют путь во время исполнения. `%{http_code}` (буквы в скобках)
+плейсхолдером не является.
 
-**P3. Посегментный sed/awk (R5).** Те же whitelist программы и опций, но применяются к
-каждому простому сегменту (разделители `;`, `&&`, `||`, `|`, перевод строки). Сегмент с
-редиректом, `-i`, `-f`, `e`/`w`/`r` в программе — не доказан, как сейчас. Пайп из `sed` в
-носитель (`| sh`, `| xargs git`) классифицируется по правому сегменту, как сейчас.
+**P3. Скрипт `*.sh` — не оболочка (R5, R6).** Носителем shell считается executable, имя
+которого оканчивается на `sh`, но не на `.sh` (`sh`, `bash`, `zsh`, `dash`, `ssh`, `fish` —
+как сейчас). Файл `*.sh` классифицируется как прочий executable (общий путь непрозрачной
+обёртки), как `python3 script.py`. Доказательства `sed`/`awk` не меняются.
 
 **P4. `gh api` с динамическим endpoint (R4, B1).** Разрешается, только если выполнены все
 условия:
@@ -120,7 +147,8 @@ target у `builtin`/`command`/`exec`/`env` — слово остаётся ди�
 ## 3. Scope
 
 IN: `.claude/hooks/shell_grammar.py`, `.claude/hooks/commit_command_classifier.py`,
-`.claude/hooks/check-repository-mutation.py` (ветка P4 и её текст),
+`.claude/hooks/check-repository-mutation.py` (ветка P4, признак кавычек для слов
+`gh api`, текст отказа P4),
 `.claude/hooks/check-tests-before-commit.sh` (P5); тесты
 `scripts/tests/commit-command-classifier.test.sh`,
 `scripts/tests/repository-mutation-guard.test.sh`, `scripts/tests/commit-gate.test.py`,
@@ -131,7 +159,8 @@ IN: `.claude/hooks/shell_grammar.py`, `.claude/hooks/commit_command_classifier.p
 
 OUT: анализ значений переменных цикла; неквотированный динамический endpoint `gh api`;
 `{1,2}` и другие формы brace expansion в коде внутри payload (остаются ambiguous);
-существующие пробелы guard из A6; деградированный режим (§3.40), `pre-bash.sh`,
+посегментные доказательства `sed`/`awk` (не нужны после P3); `git grep` (R7);
+существующие пробелы guard из §7; деградированный режим (§3.40), `pre-bash.sh`,
 Windows-маршрут, `shell_comment_parser.py`/merge-ready gate; выпуск и версия — решение
 оператора после merge.
 
@@ -141,7 +170,8 @@ Windows-маршрут, `shell_comment_parser.py`/merge-ready gate; выпуск
    (контроли, которые обязаны остаться зелёными).
 2. `shell_grammar.py`: quote-aware сканер слов (P1).
 3. Классификатор: P1, P2, P3.
-4. Guard: P4.
+4. Guard: P4 и признак кавычек для слов `gh api` (сканер из шага 2 по сырому тексту
+   сегмента); остальные вызовы `parser._is_dynamic` в guard не меняются.
 5. Тексты P5.
 6. Дифференциальный тест против bash со stub `git` в `PATH` для контролей AC4: если bash
    исполнил `commit`, вердикт обязан быть не ordinary.
@@ -153,7 +183,10 @@ Windows-маршрут, `shell_comment_parser.py`/merge-ready gate; выпуск
 
 **AC1 — классификатор, ожидается `ordinary`:** O1, O2, O3, O4, O6;
 `curl -w "%{a} %{b}" https://h/`; `curl -w "%{c}" "$u"`; `curl "x}" "$u"`;
-`echo a; sed -n '1,40p' x.sh`; `sed -n '1,40p' x.sh | head -20`.
+`echo a; sed -n '1,40p' x.sh`; `sed -n '1,40p' x.sh | head -20`;
+og-24y и R6: `rm scripts/diag-commit-tier-windows.sh`;
+`.claude/tools/run-python.sh -I scripts/install-overgate.py network-diagnose --probe push-dry-run`;
+`./scripts/x.sh`; `scripts/x.sh --flag`.
 
 **AC2 — guard, ожидается allow:** O6;
 `for n in 1 2; do gh api "repos/O/R/pulls/$n" --jq .title; done`;
@@ -177,11 +210,17 @@ Windows-маршрут, `shell_comment_parser.py`/merge-ready gate; выпуск
   `cd /usr/bin && find . -name 'gi?' -exec /usr/bin/{} commit -m x \;`;
   `ls /usr/bin | grep -x gi. | parallel {} commit -m x`; `parallel {1} commit -m x ::: /usr/bin/gi?`;
   `fd -x {} commit -m x`;
+  `cd / && find /usr/bin -inum 1234 -exec .{} commit -m x \;`;
+  `find /usr/bin -inum 1234 -exec /tmp/..{} commit -m x \;`;
+  `find /usr/bin -name gi -exec {}t commit -m x \;`;
+  `find /usr/bin -name gi -exec '{}'"t" commit -m x \;`; `parallel {.}t commit -m x ::: gi.x`;
 - вложенные уровни: `env -S '${G} commit -m x'`; `env -S '"${G}" commit -m x'`;
   `parallel '$G commit' ::: -m`; `watch 'g?t commit -m x'`;
-- посегментный sed: `echo a; sed -i 1d x.sh`; `echo a; sed -n 1p x.sh > out`;
-  `echo a; sed -n 1w out x.sh`; `sed -n 1p x.sh | sh`; `sed -n 1p x.sh | xargs git`;
+- скрипты и носители (P3): `./x.sh -c 'git commit -m x'`; `./x.sh git commit -m x`;
+  `sed -n 1p x.sh | sh`; `sed -n 1p x.sh | xargs git`; `bash -c 'git commit -m x'`
+  (→ `commit`); `x.sh $(git commit -m x)` (→ `commit`); `$S.sh commit`;
   `sed -n '1p;5p' x.sh && git commit -m x` (→ `commit`);
+  `sed -n 1p x.sh & git commit -m x` (→ `commit`);
   `echo a; sed -n 'e git commit' f`; `echo a; awk 'BEGIN{system("git commit")}'`.
 
 **AC5 — guard, ожидается block:** O5; `n='1/merge -X PUT'; gh api repos/O/R/pulls/$n`;
@@ -193,7 +232,11 @@ Windows-маршрут, `shell_comment_parser.py`/merge-ready gate; выпуск
 `gh api "repos/O/R/pulls/$n" --input b.json`; `gh api "repos/O/R/pulls/$n" -F x=@f`;
 `gh api "repos/O/R/pulls/$n" --raw-field=x=y`; `gh api "repos/O/R/pulls/$n/merge"`;
 `gh api "repos/O/R/pulls/$n" -H 'X-HTTP-Method-Override: PUT'`;
-`for n in 1; do gh api -X PUT "repos/O/R/pulls/$n/merge"; done`; `gh pr merge 1`.
+`for n in 1; do gh api -X PUT "repos/O/R/pulls/$n/merge"; done`; `gh pr merge 1`;
+gh-плейсхолдеры (N2): `gh api --method DELETE repos/{owner}/{repo}/git/refs/heads/{branch}`;
+`gh api --method DELETE "repos/{owner}/{repo}/git/refs/heads/{branch}"`;
+`gh api --method PATCH repos/{owner}/{repo}/git/refs/heads/{branch} -f sha=abc -F force=true`;
+`gh api --method POST repos/{owner}/{repo}/merges -f base={branch} -f head=feature`.
 
 **AC6 — тексты:** в `commit-gate.test.py` рядом с `test_ambiguous_blocks_without_suite`
 stderr ambiguous-отказа содержит указание разбить команду и вынести скрипт в файл; в
@@ -217,17 +260,23 @@ Edge/error: ошибка токенизации → ambiguous (как сейча
 - Rollback: revert коммитов PR; guard возвращается к прежней строгости, данные не
   затрагиваются.
 
-## 7. Вне scope, в Beads (A6)
+## 7. Вне scope, в Beads (A6, N5, остаток og-24y)
 
 Существующие на `main` пробелы guard и классификатора (не вносятся этим PR):
 `nice "$G" push origin main`, `find /usr/bin -inum 1 -exec {} push origin main \;`,
 `ls | parallel {} pr merge 1` (динамический executable guard проверяет только в
 `words[0]`, `check-repository-mutation.py:1192–1201`); классификатор даёт ordinary для
-`python3 -c "import os; os.system('gi* commit -m x')"`. Заявка pending в
-`.bd-intents/ccr-a5d4aaca-oxralz.jsonl`.
+`python3 -c "import os; os.system('gi* commit -m x')"`; `parallel -I @@ @@ commit -m x
+::: /usr/bin/gi?` (своя строка подстановки `parallel` не проверяется, N5).
+
+Остаток og-24y (этим PR не закрывается): `git grep …` (R7, `-O` запускает команду);
+`cp` с более чем двумя операндами (`cp a.py b.py c/` → ambiguous; наблюдено в сессии PM).
+
+Заявки pending в `.bd-intents/ccr-a5d4aaca-oxralz.jsonl`: новая карточка на пробелы
+(`tmp:guard-dynamic-executable-gaps`) и обновление og-24y (связь с PR #31, остаток).
 
 ## 8. Бюджет проверок (CRITICAL, 6)
 
-Использовано: Plan Review (1). Scoped re-review плана — в той же сессии ревьюера (не
-новый запуск). Далее: QA (2), Code Review (3), affected QA (4), scoped re-review (5),
+Использовано: Plan Review (1). Scoped re-review плана v0.2 и v0.3 — в той же сессии
+ревьюера (не новый запуск). Далее: QA (2), Code Review (3), affected QA (4), scoped re-review (5),
 резерв (6).
