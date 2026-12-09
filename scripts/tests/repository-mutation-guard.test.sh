@@ -397,6 +397,21 @@ expect_block "arithmetic after --jq hides -XDELETE" 'gh api --jq $((1)) -XDELETE
 expect_block "arithmetic after -q hides DELETE behind cd" 'cd . && gh api -q $((1)) --method=DELETE "repos/o/r/git/refs/heads/$B"'
 expect_block "arithmetic hides PATCH with fields" \
   'gh api --jq $((1)) --method=PATCH --jq $((1)) -fsha=0123abc --jq $((1)) -Fforce=true "repos/o/r/git/refs/heads/$B"'
+# QA PR #31, D1: нормализация убирала глобальные опции gh вместе со значением до P1/P4,
+# и неквотированное значение после word splitting добавляло `-XPUT`. Любое динамическое
+# значение `-R`/`--repo`/`--hostname` — блок; литеральная форма с GET по-прежнему allow.
+expect_block_reason "dynamic --hostname value splits into -XPUT" \
+  "n=1/merge; h='github.com -XPUT'; gh api \"repos/O/R/pulls/\$n\" --hostname \$h" "dynamic gh global option value"
+expect_block "dynamic --hostname= value" "n=1/merge; h='github.com -XPUT'; gh api \"repos/O/R/pulls/\$n\" --hostname=\$h"
+expect_block "dynamic --hostname before endpoint" "n=1/merge; h='github.com -XPUT'; gh api --hostname \$h \"repos/O/R/pulls/\$n\""
+expect_block "dynamic -R value" "n=1/merge; r='o/r -XPUT'; gh api \"repos/O/R/pulls/\$n\" -R \$r"
+expect_block "dynamic --repo= value" "n=1/merge; r='o/r -XPUT'; gh api \"repos/O/R/pulls/\$n\" --repo=\$r"
+expect_block "dynamic --hostname with literal protected endpoint" \
+  "h='github.com -XDELETE'; gh api repos/O/R/git/refs/heads/main --hostname \$h"
+expect_allow "literal -R with GET" "gh api -R o/r repos/O/R/pulls/1 --jq .title"
+expect_allow "literal --hostname with GET" "gh api --hostname github.com repos/O/R/pulls/1 --jq .title"
+expect_allow "literal --hostname with quoted dynamic endpoint" \
+  'gh api --hostname github.com "repos/O/R/pulls/$n" --jq .title'
 
 # G-2: `--version` и терминальный `-h` завершают git и подкоманду не запускают.
 # `--help` остаётся блоком — с ним git открывает просмотрщик справки из

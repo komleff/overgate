@@ -851,12 +851,20 @@ def _gh_subcommand_positions(args: Sequence[str]) -> tuple[str | None, List[int]
 
     while index < len(args):
         token = args[index]
+        # Нормализация выбрасывает опцию вместе со значением, поэтому динамическое
+        # значение больше нигде не проверяется, а после word splitting оно добавляет
+        # argv (`h='github.com -XPUT'` → `-XPUT`). Такое значение — блок, в любой форме
+        # (QA PR #31, D1).
         if token in value_options:
             if index + 1 >= len(args):
                 raise GuardError(f"gh option {token} missing value")
+            if parser._is_dynamic(args[index + 1]):
+                raise GuardError(f"dynamic gh global option value cannot prove safety: {token}")
             index += 2
             continue
         if any(token.startswith(prefix + "=") for prefix in ("--repo", "--hostname")):
+            if parser._is_dynamic(token.split("=", 1)[1]):
+                raise GuardError(f"dynamic gh global option value cannot prove safety: {token}")
             index += 1
             continue
         normalized.append(index)
