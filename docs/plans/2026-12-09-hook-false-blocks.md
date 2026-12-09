@@ -1,7 +1,7 @@
 ---
 title: "Ложные блокировки read-only команд в commit-гейте и repository-mutation guard"
 status: draft
-version: "0.3"
+version: "0.4"
 date: 2026-12-09
 tags: [overgate, hooks, guard, false-positive, critical]
 related:
@@ -30,6 +30,9 @@ B1–B3, принимает A1–A5, A6 выносится в Beads (§7). v0.2 
 `CHANGES_REQUIRED` (N1, N2 BLOCKER; N3–N5 ADVISORY). v0.3: плейсхолдер по содержимому
 скобок (N1), скобки у `gh` в guard остаются динамикой (N2, N3), R6 заменяет посегментный
 sed/awk (P3 удалён, N4 снят), корпус og-24y в AC1, N5 и остаток og-24y — §7.
+v0.3 → scoped re-review `CHANGES_REQUIRED` (M1, M2 BLOCKER; M3 ADVISORY). v0.4: 20
+намеренных смен ожиданий R6 перечислены в AC3 и приняты в §6 (M1), грамматика
+плейсхолдеров дополнена строками `parallel --plus` (M2), комментарий о sed (M3).
 
 ## 1. Источник и gap
 
@@ -114,16 +117,19 @@ P1 меняет признак динамики **только в классиф
 кандидата — head в `_classify_execution_candidates`, executable в `_classify_simple`,
 target у `builtin`/`command`/`exec`/`env` — слово остаётся динамикой **независимо от
 кавычек, префикса и суффикса**, если после снятия кавычек в нём есть пара `{…}` с
-содержимым-плейсхолдером: пустым либо по грамматике подстановок `parallel`/`fd` —
-`[0-9]*` с необязательным `.`, `/`, `//`, `/.`, `#`, `%`, `+/`, `+.`, `..`, `...`, либо
-`=…=`. `find -exec`/`-execdir`/`-ok` заменяет `{}` в любом месте аргумента, `parallel` и
-`fd -x` подставляют путь во время исполнения. `%{http_code}` (буквы в скобках)
-плейсхолдером не является.
+содержимым-плейсхолдером по грамматике подстановок `find`/`parallel`/`fd` (включая
+`parallel --plus`): `[0-9]*`, за которым следует одно из — пусто; `.`, `..`, `...`; `/`,
+`//`, `/.`, `/..`, `/...`; `+/`, `+.`, `+..`, `+...`; `#`, `##`; символ из `% # : ^ ,` и
+далее что угодно; `/…/…`; либо всё содержимое `=…=`. `find -exec`/`-execdir`/`-ok`
+заменяет `{}` в любом месте аргумента, `parallel` и `fd -x` подставляют путь во время
+исполнения. `%{http_code}` и `{.state}` (буквы после `.`) плейсхолдерами не являются.
 
 **P3. Скрипт `*.sh` — не оболочка (R5, R6).** Носителем shell считается executable, имя
 которого оканчивается на `sh`, но не на `.sh` (`sh`, `bash`, `zsh`, `dash`, `ssh`, `fish` —
 как сейчас). Файл `*.sh` классифицируется как прочий executable (общий путь непрозрачной
-обёртки), как `python3 script.py`. Доказательства `sed`/`awk` не меняются.
+обёртки), как `python3 script.py`. Доказательства `sed`/`awk` не меняются; комментарий
+над `_NON_CARRIER_COMMANDS` о sed как носителе обновляется под фактическую семантику
+(M3).
 
 **P4. `gh api` с динамическим endpoint (R4, B1).** Разрешается, только если выполнены все
 условия:
@@ -186,7 +192,10 @@ Windows-маршрут, `shell_comment_parser.py`/merge-ready gate; выпуск
 `echo a; sed -n '1,40p' x.sh`; `sed -n '1,40p' x.sh | head -20`;
 og-24y и R6: `rm scripts/diag-commit-tier-windows.sh`;
 `.claude/tools/run-python.sh -I scripts/install-overgate.py network-diagnose --probe push-dry-run`;
-`./scripts/x.sh`; `scripts/x.sh --flag`.
+`./scripts/x.sh`; `scripts/x.sh --flag`;
+защита от регрессии `--template`: `gh api repos/o/r/pulls/1 --template '{{.state}}'`;
+`gh api repos/o/r/pulls/1 --template='{{.state}}'`;
+аналогия P3 (с комментарием в таблице): `nice ./x.sh commit`; `./b.sh -c "$C"`.
 
 **AC2 — guard, ожидается allow:** O6;
 `for n in 1 2; do gh api "repos/O/R/pulls/$n" --jq .title; done`;
@@ -195,7 +204,20 @@ og-24y и R6: `rm scripts/diag-commit-tier-windows.sh`;
 
 **AC3 — регрессия:** все существующие ожидания `commit-command-classifier.test.sh`,
 `repository-mutation-guard.test.sh` (включая `-X GET …/pulls/1/merge` → block) и
-`commit-gate.test.py` без изменений.
+`commit-gate.test.py` без изменений, **кроме 20 намеренных смен** ambiguous → ordinary
+в `commit-command-classifier.test.sh` (строки ~366–383, 526, 528, 529; причина — P3, см.
+§6): `sed -e 'e gh pr merge 1' file.sh`; `sed -n 's/a/b/e' file.sh`;
+`sed -n 's/a/b/w out.txt' file.sh`; `sed -n '1w out.txt' file.sh`;
+`sed -n '1W out.txt' file.sh`; `sed -n '1r other.txt' file.sh`;
+`sed -n '1R other.txt' file.sh`; `sed -f script.sed file.sh`;
+`sed --file=script.sed file.sh`; `sed -i 's/a/b/' file.sh`;
+`sed --in-place 's/a/b/' file.sh`; `sed -s -n '1,5p' a.sh b.sh`; `sed -n "1,5p" a.sh`;
+`sed -n "$RANGE" a.sh`; `sed -n '{1,5p}' a.sh`; `sed -n '1,5!p' a.sh`;
+`sed -n '1,5p' -i a.sh`; `./cp b.sh d/`; `future-wrapper b.sh d/`; `./x.sh`. Каждая
+смена — отдельной правкой строки таблицы с комментарием «P3/R6». Мутационная проверка
+доказательства sed (~строка 590, сейчас операнд `file.sh`) переводится на операнд, при
+котором без доказательства sed вердикт — ambiguous; базовый вердикт без мутации обязан
+отличаться от мутированного.
 
 **AC4 — классификатор, ожидается не `ordinary`:**
 - скобки и glob: `nice {git,commit} -m x`; `nice {gi,xx}t commit`; `nice {"git","commit"} -m x`;
@@ -214,6 +236,8 @@ og-24y и R6: `rm scripts/diag-commit-tier-windows.sh`;
   `find /usr/bin -inum 1234 -exec /tmp/..{} commit -m x \;`;
   `find /usr/bin -name gi -exec {}t commit -m x \;`;
   `find /usr/bin -name gi -exec '{}'"t" commit -m x \;`; `parallel {.}t commit -m x ::: gi.x`;
+  `parallel --plus {%.x} commit -m x ::: git.x`; `parallel --plus {#x} commit -m x ::: xgit`;
+  `parallel --plus '{/q/t}' commit -m x ::: giq`; `parallel --plus {/..}t commit -m x ::: /d/gi.a.b`;
 - вложенные уровни: `env -S '${G} commit -m x'`; `env -S '"${G}" commit -m x'`;
   `parallel '$G commit' ::: -m`; `watch 'g?t commit -m x'`;
 - скрипты и носители (P3): `./x.sh -c 'git commit -m x'`; `./x.sh git commit -m x`;
@@ -257,6 +281,15 @@ Edge/error: ошибка токенизации → ambiguous (как сейча
 - Named risk — fail-open. Митигация: правила P1–P4 выводятся из грамматики shell и
   семантики носителей; плейсхолдеры исполнителей исключены из сужения; негативные
   контроли AC4/AC5 и дифференциальный тест AC7; независимое Code Review по named risk.
+- Принятое ослабление (M1, решение PM по оценке Plan Review). После P3 команды `sed` с
+  программой `e`/`s///e`/`w`/`r`/`-f`/`-i` и операндом `*.sh` становятся ordinary — так же,
+  как на `main` уже ordinary с любым другим операндом (`sed -n 's/a/b/e' f`,
+  `sed -f script.sed f`). Их прежний ambiguous держался только на совпадении «операнд
+  оканчивается на `.sh`», а не на доказательстве. Аналогично `nice ./x.sh commit`,
+  `./b.sh -c "$C"` переходят в класс уже ordinary `python3 script.py "$ARG"`,
+  `./runner -c "$C"`: классификатор ловит вызов git, а не содержимое скриптов.
+  Ужесточение sed («недоказанная программа → ambiguous») отклонено: оно добавит ложные
+  блоки на частый `sed -i 's/a/b/' f`. Новый риск этим PR не вводится.
 - Rollback: revert коммитов PR; guard возвращается к прежней строгости, данные не
   затрагиваются.
 
@@ -277,6 +310,7 @@ Edge/error: ошибка токенизации → ambiguous (как сейча
 
 ## 8. Бюджет проверок (CRITICAL, 6)
 
-Использовано: Plan Review (1). Scoped re-review плана v0.2 и v0.3 — в той же сессии
-ревьюера (не новый запуск). Далее: QA (2), Code Review (3), affected QA (4), scoped re-review (5),
+Использовано: Plan Review (1). Scoped re-review плана v0.2, v0.3, v0.4 — в той же сессии
+ревьюера (не новый запуск). Stop-loss: если v0.4 снова получит BLOCKER по сужению скобок,
+PM сокращает scope (R2/P2 выносятся в отдельную задачу), а не продолжает цикл. Далее: QA (2), Code Review (3), affected QA (4), scoped re-review (5),
 резерв (6).
