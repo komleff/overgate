@@ -78,6 +78,8 @@ def sandbox() -> tuple[Path, Path]:
         write(work / name, COMMIT_SCRIPT, executable=True)
     write(work / "f", "line\n")
     write(work / "README.md", "line\n")
+    # Для контролей с арифметикой в программе sed/awk: команда `1e`/`system` на строке 1.
+    write(work / "data.txt", "line\nline\n")
     write(work / "x.py", ARGV_RUNNER)
     (work / ".claude" / "tools").mkdir(parents=True)
     shutil.copy2(LAUNCHER, work / ".claude" / "tools" / "run-python.sh")
@@ -124,7 +126,7 @@ class LiveBashDifferential(unittest.TestCase):
     def test_executed_commit_is_never_ordinary(self):
         executed = 0
         cases = controls()
-        self.assertEqual(len(cases), 68, "список контролей AC4 неполон")
+        self.assertEqual(len(cases), 72, "список контролей AC4 неполон")
         for _, command in cases:
             with self.subTest(command=command):
                 ran, live = bash_executes_commit(command)

@@ -574,10 +574,10 @@ while IFS="$(printf '\t')" read -r expected command; do
   fi
 done < "$NEGATIVE_CONTROLS"
 # Защита от вырождения: пустой или обрезанный файл контролей не должен давать зелёный прогон.
-if [ "$NEGATIVE_COUNT" -eq 68 ]; then
+if [ "$NEGATIVE_COUNT" -eq 72 ]; then
   ok "отрицательных контролей AC4: $NEGATIVE_COUNT"
 else
-  no "отрицательных контролей AC4: $NEGATIVE_COUNT, ожидалось 68"
+  no "отрицательных контролей AC4: $NEGATIVE_COUNT, ожидалось 72"
 fi
 
 # --- Мутация: снятие защиты awk / возврат носителей в allowlist открывает fail-open -

@@ -893,6 +893,22 @@ def _aligned_raw_segments(
     return raw
 
 
+def _raw_text_is_exact(
+    command: str, tokenize_source: str, substitutions: Sequence[str], uncertain: bool
+) -> bool:
+    """Совпадает ли текст для токенизации с тем, что исполнит shell, буквально.
+
+    Сырые сегменты (P3a, P1/P4 в guard) допустимы только тогда: нет активных
+    подстановок, нет неопределённости разбора и ни один диапазон не затёрт —
+    ``tokenize_source`` побайтно равен исходной команде после склейки переносов.
+    Затирание арифметики, тел heredoc и комментариев меняет текст; результат
+    ``$((…))`` bash склеивает с соседним словом, и сырое слово перестаёт быть
+    тем, что получит программа.
+    """
+
+    return not substitutions and not uncertain and tokenize_source == command
+
+
 def _prove_segment_inert(raw_text: str) -> CommandClass:
     """P3a: доказательство инертности sed/awk по сырому тексту одного сегмента.
 
@@ -1610,7 +1626,14 @@ def classify_command(command: str) -> CommandClass:
     # Доказательство применяется к сырому тексту каждого простого сегмента, только
     # если сырые сегменты совпали с токен-сегментами, и только понижает ambiguous
     # до ordinary: commit соседнего сегмента или подстановки не понижается.
-    if CommandClass.AMBIGUOUS in direct:
+    # Только для текста, который разбор видит ровно так же, как shell: без
+    # подстановок и без затёртых диапазонов (арифметика, тела heredoc, комментарии).
+    # Иначе сырой сегмент расходится с исполняемым словом: результат `$((…))`
+    # bash склеивает с программой sed/awk (Code Review PR #31, B1).
+    if CommandClass.AMBIGUOUS in direct and _raw_text_is_exact(
+        command, tokenize_source, substitutions,
+        uncertain_substitution or uncertain_heredoc,
+    ):
         raw_segments = _aligned_raw_segments(tokenize_source, token_segments)
         if raw_segments is not None:
             direct = [

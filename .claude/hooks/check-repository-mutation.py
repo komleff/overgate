@@ -1423,8 +1423,15 @@ def _segments(command: str) -> Iterable[tuple[Sequence[str], Sequence | None]]:
             raise GuardError("ambiguous shell syntax contains protected-mutation candidate")
         return
     token_segments = list(parser._segments(tokens))
-    # P1: сырые слова с признаком кавычек — только при точном совпадении с токенами.
-    raw = parser._aligned_raw_segments(tokenize_source, token_segments)
+    # P1/P4: сырые слова с признаком кавычек — только для текста без подстановок и
+    # затёртых диапазонов и при точном совпадении с токенами. Затёртая арифметика
+    # иначе сдвигает слова: значением `-q`/`--jq` становилась следующая опция метода
+    # (Code Review PR #31, B2). Без сырых слов — прежняя семантика по токенам.
+    raw = (
+        parser._aligned_raw_segments(tokenize_source, token_segments)
+        if parser._raw_text_is_exact(command, tokenize_source, substitutions, False)
+        else None
+    )
     for index, segment in enumerate(token_segments):
         yield segment, (raw[index].words if raw is not None else None)
 

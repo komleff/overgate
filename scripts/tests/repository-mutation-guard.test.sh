@@ -389,6 +389,14 @@ expect_block "gh placeholder PATCH force" \
   "gh api --method PATCH repos/{owner}/{repo}/git/refs/heads/{branch} -f sha=abc -F force=true"
 expect_block "gh placeholder POST merges" \
   "gh api --method POST repos/{owner}/{repo}/merges -f base={branch} -f head=feature"
+# Code Review PR #31, B2: арифметика затёрта в тексте для токенизации, и значением
+# `-q`/`--jq` становилась следующая настоящая опция метода. Кавычки (P1) и P4 не
+# применяются к команде с затёртыми диапазонами — вердикт как до правки.
+expect_block "arithmetic after -q hides DELETE" 'gh api -q $((1)) --method=DELETE "repos/o/r/git/refs/heads/$B"'
+expect_block "arithmetic after --jq hides -XDELETE" 'gh api --jq $((1)) -XDELETE "repos/o/r/git/refs/heads/$B"'
+expect_block "arithmetic after -q hides DELETE behind cd" 'cd . && gh api -q $((1)) --method=DELETE "repos/o/r/git/refs/heads/$B"'
+expect_block "arithmetic hides PATCH with fields" \
+  'gh api --jq $((1)) --method=PATCH --jq $((1)) -fsha=0123abc --jq $((1)) -Fforce=true "repos/o/r/git/refs/heads/$B"'
 
 # G-2: `--version` и терминальный `-h` завершают git и подкоманду не запускают.
 # `--help` остаётся блоком — с ним git открывает просмотрщик справки из

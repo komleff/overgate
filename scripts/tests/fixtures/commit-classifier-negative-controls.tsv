@@ -79,3 +79,9 @@ commit	sed -n '1p;5p' x.sh && git commit -m x
 commit	sed -n 1p x.sh & git commit -m x
 not-ordinary	echo a; sed -n 'e git commit' f
 not-ordinary	echo a; awk 'BEGIN{system("git commit")}'
+# Арифметика, склеенная со словом программы (Code Review PR #31, B1): результат `$((…))`
+# становится частью программы sed/awk, хотя в тексте для токенизации арифметика затёрта.
+not-ordinary	cd . && sed -n '2q'$((0))';1e git commit -m x' data.txt
+not-ordinary	sed -n '2q'"$((0))"';1e git commit -m x' data.txt
+not-ordinary	sed -n '2q'$((0))';1e git commit -m x' data.txt
+not-ordinary	true; awk '{print} '$((1))'{system("git commit -m x")}' data.txt
