@@ -1,7 +1,7 @@
 ---
 title: "Ложные блокировки read-only команд в commit-гейте и repository-mutation guard"
 status: draft
-version: "0.6"
+version: "0.7"
 date: 2026-12-09
 tags: [overgate, hooks, guard, false-positive, critical]
 related:
@@ -44,6 +44,11 @@ v0.5 → scoped re-review `CHANGES_REQUIRED` (K1 BLOCKER: R1 в классифи
 ADVISORY). v0.6: R1 для классификатора вынесено в ту же отдельную задачу (модель
 носителей); учёт кавычек остаётся только в guard для слов `gh api` (P4, O6 в guard);
 missing-value `-I`/`-J` — ambiguous только у `xargs` (K2).
+v0.6 → scoped re-review `CHANGES_REQUIRED` (J1 BLOCKER: P2 собирает значение `-I` у любой
+команды, а у `python3 -I` это флаг без значения — `python3 -I x.py "$x"` и штатный
+`run-python.sh -I … "$N"` стали бы ambiguous). v0.7: P2 убран из scope, R8/N5 — в Beads
+(§7); регрессии `python3 -I` в AC1. По уточнению оператора 2026-12-09 («улучшаем версию
+OverGate Slipstream RC») добавлена граница выпуска `v5.0.0-rc.4` (§3, AC9).
 
 ## 1. Источник и gap
 
@@ -79,7 +84,7 @@ missing-value `-I`/`-J` — ambiguous только у `xargs` (K2).
   раскрывает их только в форме brace expansion. RED: O1, O2, O3. Сужение требует модели
   подстановок программ-носителей (`find -exec`, `parallel`, `fd`, `rush`, пользовательские
   строки подстановки), четыре прохода Plan Review находили новые обходы — вынесено.
-- R8. Пользовательская строка подстановки (`-I`/`--replace`/`-J`/`--rpl`) проверяется
+- R8 (вне scope v0.7, §7). Пользовательская строка подстановки (`-I`/`--replace`/`-J`/`--rpl`) проверяется
   только у `xargs` (`_classify_xargs_wrapper`, `:1272`). У `parallel` и прочих она не
   проверяется: `parallel -I @@ @@ commit -m x ::: /usr/bin/gi?` → ordinary уже на `main`
   (N5).
@@ -107,8 +112,7 @@ missing-value `-I`/`-J` — ambiguous только у `xargs` (K2).
 - R7 (вне scope). `git grep` всегда ambiguous: `-O`/`--open-files-in-pager` запускает
   команду. Остаток og-24y, §7.
 
-**Gap.** Проверять пользовательские строки подстановки в общем пути носителя (R8),
-перестать считать скрипт `*.sh` оболочкой (R5, R6),
+**Gap.** Перестать считать скрипт `*.sh` оболочкой (R5, R6),
 допустить `gh api` с динамическим endpoint только в доказуемо безопасной форме (R4) и
 исправить тексты отказов (R3). Принцип ADR §3.30 «ambiguous → block» сохраняется: сужение
 идёт доказательством, а не догадкой, поэтому новый ADR не нужен. Ветка GET для `gh api` —
@@ -129,16 +133,9 @@ missing-value `-I`/`-J` — ambiguous только у `xargs` (K2).
 кавычек: `gh` сам подставляет `{owner}`, `{repo}`, `{branch}`, а `{branch}` может быть
 `main`.
 
-**P2. Пользовательские строки подстановки (R8, L1, N5).** Механизм
-`_classify_xargs_wrapper` переносится в общий путь непрозрачного носителя без привязки к
-имени команды: если в argv есть `-I <s>`, `-I<s>`, `--replace=<s>`, `-J <s>` или
-`--rpl '<tag> …'` (тег — первое слово значения), то слово в позиции исполняемого
-кандидата (head в `_classify_execution_candidates`), содержащее `<s>`/`<tag>`,
-считается динамикой. Пустая или отсутствующая строка после `-I`/`-J` — ambiguous только
-у `xargs` (как сейчас); в общем пути строка подстановки просто не собирается (K2:
-`curl https://h/ -I`, `curl -O -J` остаются ordinary). `curl -I URL`, `cc -I inc inc/x.c`
-остаются ordinary: ambiguous возникает только при head-плейсхолдере с хвостом
-`commit`/динамикой.
+**P2 — исключён (J1).** Общий механизм строк подстановки вынесен в Beads (§7): без
+модели носителей нельзя отличить флаг без значения (`python3 -I`) от строки подстановки
+(`parallel -I {x}`). Классификатор `-I`/`--replace`/`--rpl` не меняет.
 
 **P3. Скрипт `*.sh` — не оболочка (R5, R6).** Носителем shell считается executable, имя
 которого оканчивается на `sh`, но не на `.sh` (`sh`, `bash`, `zsh`, `dash`, `ssh`, `fish` —
@@ -179,34 +176,45 @@ IN: `.claude/hooks/shell_grammar.py`, `.claude/hooks/commit_command_classifier.p
 `.memory-bank/activeContext.md` (одна запись); `.bd-intents/ccr-a5d4aaca-oxralz.jsonl`
 (A6).
 
+Граница выпуска Slipstream `v5.0.0-rc.4` (по образцу rc.3): версия `5.0.0-rc.4` во
+фронтматтере `AGENTS.md`, `.agents/INSTALL.md`, `.agents/HOW_TO_INSTALL.md`, в
+`.agents/distribution-manifest.json`, ожидание `scripts/tests/install-distribution.test.py`
+(`manifest_version`), строка кандидата в `README.md`, `QUICKSTART.md` и строка выбора
+выпуска в `.agents/INSTALL.md`; `CHANGELOG.md` `[v5.0.0-rc.4] — Slipstream`
+(Fixed/Changed/Tests, политика `gh api` с динамическим endpoint); Memory Bank
+(`activeContext.md`, `progress.md`).
+
 OUT: учёт кавычек (R1) и сужение скобок (R2) в классификаторе — O1–O3, O6 в commit-гейте,
 `curl -w "%{…}"`, URL с `?`, jq-фильтры, словари в inline Python — отдельная задача §7
 (модель носителей); анализ значений переменных цикла; неквотированный динамический endpoint `gh api`;
 посегментные доказательства `sed`/`awk` (не нужны после P3); `git grep` (R7);
 существующие пробелы guard из §7; деградированный режим (§3.40), `pre-bash.sh`,
-Windows-маршрут, `shell_comment_parser.py`/merge-ready gate; выпуск и версия — решение
-оператора после merge.
+Windows-маршрут, `shell_comment_parser.py`/merge-ready gate; публикация тега и
+pre-release `v5.0.0-rc.4` — оператор после merge; перенос в Stable `release/4.0.x` —
+решение оператора после приёмки rc.4.
 
 ## 4. Шаги
 
 1. RED: строки AC1/AC2 в табличных тестах падают на `main`; AC4/AC5 зелёные на `main`
    (контроли, которые обязаны остаться зелёными).
 2. `shell_grammar.py`: quote-aware сканер слов (P1, используется только guard).
-3. Классификатор: P2, P3 (признак динамики не меняется).
+3. Классификатор: P3 (признак динамики не меняется).
 4. Guard: P4 и признак кавычек для слов `gh api` (сканер из шага 2 по сырому тексту
    сегмента); остальные вызовы `parser._is_dynamic` в guard не меняются.
 5. Тексты P5.
 6. Дифференциальный тест против bash со stub `git` в `PATH` для контролей AC4: если bash
    исполнил `commit`, вердикт обязан быть не ordinary.
-7. GREEN, затем полный `bash scripts/verify-reference.sh`, CI на final HEAD.
+7. Граница выпуска `v5.0.0-rc.4` (§3), CHANGELOG, Memory Bank.
+8. GREEN, затем полный `bash scripts/verify-reference.sh`, CI на final HEAD.
 
 ## 5. Verification Contract
 
 Все строки ниже вносятся в тесты буквально.
 
 **AC1 — классификатор, ожидается `ordinary`:** O4;
-P2 не ломает обычные `-I`/`-J`: `curl -I https://h/`; `curl https://h/ -I`;
-`curl -O -J https://h/f`; `cc -I inc inc/x.c`;
+регрессия `-I`/`-J` (J1, K2): `python3 -I x.py "$x"`;
+`.claude/tools/run-python.sh -I .claude/tools/publish-pr-comment.py "$N" body.md` (ещё и P3);
+`curl -I https://h/`; `curl https://h/ -I`; `curl -O -J https://h/f`; `cc -I inc inc/x.c`;
 `echo a; sed -n '1,40p' x.sh`; `sed -n '1,40p' x.sh | head -20`;
 og-24y и R6: `rm scripts/diag-commit-tier-windows.sh`;
 `.claude/tools/run-python.sh -I scripts/install-overgate.py network-diagnose --probe push-dry-run`;
@@ -257,10 +265,10 @@ og-24y и R6: `rm scripts/diag-commit-tier-windows.sh`;
   `parallel --plus {%.x} commit -m x ::: git.x`; `parallel --plus {#x} commit -m x ::: xgit`;
   `parallel --plus '{/q/t}' commit -m x ::: giq`; `parallel --plus {/..}t commit -m x ::: /d/gi.a.b`
   (скобки остаются динамикой — контроли защищают от будущего сужения);
-- строки подстановки (P2): `parallel -I {x} {x} commit -m x ::: /usr/bin/gi?`;
+- строки подстановки (защита; на `main` ambiguous из-за скобок/glob):
+  `parallel -I {x} {x} commit -m x ::: /usr/bin/gi?`;
   `parallel --replace={x} {x} commit -m x ::: /usr/bin/gi?`;
   `parallel --rpl '{g} s/q/t/' {g} commit -m x ::: giq`;
-  `parallel -I @@ @@ commit -m x ::: /usr/bin/gi?` (N5, сейчас ordinary — RED);
   `parallel -I '[x]' '[x]' commit -m x ::: /usr/bin/gi?`; `xargs -I {x} {x} commit -m x`;
 - вложенные уровни: `env -S '${G} commit -m x'`; `env -S '"${G}" commit -m x'`;
   `parallel '$G commit' ::: -m`; `watch 'g?t commit -m x'`;
@@ -297,14 +305,18 @@ stderr ambiguous-отказа содержит указание разбить �
 **AC8 — deterministic:** полный `bash scripts/verify-reference.sh` PASS; CI Linux/macOS/
 Windows зелёный на final HEAD.
 
+**AC9 — выпуск:** все файлы границы выпуска §3 указывают `5.0.0-rc.4`; ни один из них
+не содержит `5.0.0-rc.3` как текущую версию (история в CHANGELOG/ADR допустима);
+`install-distribution.test.py` проходит с `manifest_version == '5.0.0-rc.4'`.
+
 Edge/error: ошибка токенизации → ambiguous (как сейчас). Invariant: ни один кейс AC3 не
 меняет класс.
 
 ## 6. Риски и rollback
 
 - Named risk — fail-open. Митигация: правила P1–P4 выводятся из грамматики shell и
-  семантики носителей; скобки не сужаются вовсе (stop-loss); строки подстановки
-  носителей проверяются общим механизмом P2; негативные
+  семантики носителей; классификатор признак динамики не меняет, скобки и кавычки не
+  сужаются (stop-loss); негативные
   контроли AC4/AC5 и дифференциальный тест AC7; независимое Code Review по named risk.
 - Принятое ослабление (M1, решение PM по оценке Plan Review). После P3 команды `sed` с
   программой `e`/`s///e`/`w`/`r`/`-f`/`-i` и операндом `*.sh` становятся ordinary — так же,
@@ -324,8 +336,10 @@ Edge/error: ошибка токенизации → ambiguous (как сейча
 `nice "$G" push origin main`, `find /usr/bin -inum 1 -exec {} push origin main \;`,
 `ls | parallel {} pr merge 1` (динамический executable guard проверяет только в
 `words[0]`, `check-repository-mutation.py:1192–1201`); классификатор даёт ordinary для
-`python3 -c "import os; os.system('gi* commit -m x')"`. (N5 `parallel -I @@` закрывается
-этим PR через P2.)
+`python3 -c "import os; os.system('gi* commit -m x')"`; `parallel -I @@ @@ commit -m x
+::: /usr/bin/gi?` (R8/N5: строка подстановки проверяется только у `xargs`). Спецификация
+общего механизма — бывший P2 v0.5; условие J1: отличать флаг без значения
+(`python3 -I`) от строки подстановки.
 
 Учёт кавычек (R1) и сужение скобок (R2) в классификаторе — отдельная задача
 `tmp:brace-placeholder-narrowing` (модель носителей): O1–O3, O6 в commit-гейте,
@@ -333,7 +347,7 @@ Edge/error: ошибка токенизации → ambiguous (как сейча
 в строку shell (`exec sh -c "$*"`, `parallel :::`, `ssh`, `watch`), и носители данных. Готовая спецификация из Plan Review PR #31: правило brace expansion для
 слов-данных; плейсхолдер в исполняемой позиции по содержимому скобок (грамматика v0.4
 §2 P2, включая `parallel --plus` и `@` у `rush`, L2); скобки у `gh` в guard остаются
-динамикой (N2); контроли AC4 v0.4. Блокер L1 закрыт этим PR (P2).
+динамикой (N2); контроли AC4 v0.4; L1 и J1 (строки подстановки) — вместе с R8.
 
 Остаток og-24y (этим PR не закрывается): `git grep …` (R7, `-O` запускает команду);
 `cp` с более чем двумя операндами (`cp a.py b.py c/` → ambiguous; наблюдено в сессии PM).
