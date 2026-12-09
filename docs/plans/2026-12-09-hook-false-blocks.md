@@ -1,7 +1,7 @@
 ---
 title: "Ложные блокировки read-only команд в commit-гейте и repository-mutation guard"
 status: ready
-version: "0.10"
+version: "0.10.1"
 date: 2026-12-09
 tags: [overgate, hooks, guard, false-positive, critical]
 related:
@@ -65,6 +65,10 @@ advisory как требования к реализации без новой �
 рабочему каталогу сегмента). v0.10: P3c отложен по предложенному ревьюером короткому
 закрытию; кейсы лаунчера убраны из AC1/AC10-GREEN, форма с `"$N"` — в block-контролях
 AC10; остаток — og-24y.
+v0.10 → внутренний scoped re-review `PLAN_READY` (2 ADVISORY: пометка лаунчера в RED R6,
+различение RED и регрессий в шаге 1) — внесены текстом в v0.10.1 после коммитов
+реализации, до QA. Новая находка Developer: `sed 1e f` → ordinary на `main` (fail-open, вне
+scope) — заявка `tmp:sed-e-command-gap`.
 
 ## 1. Источник и gap
 
@@ -121,8 +125,8 @@ AC10; остаток — og-24y.
   файл `*.sh` интерпретатором shell. Скрипт `x.sh` — исполняемый файл, а не оболочка;
   `python3 script.py "$ARG"` уже `ordinary` (существующий тест), а `./x.sh` — ambiguous.
   RED (og-24y и сессия): `rm scripts/diag-commit-tier-windows.sh`,
-  `.claude/tools/run-python.sh -I scripts/install-overgate.py network-diagnose --probe push-dry-run`,
-  `./scripts/x.sh`, `scripts/x.sh --flag`. Общее правило «файл `*.sh` — не оболочка»
+  `.claude/tools/run-python.sh -I scripts/install-overgate.py network-diagnose --probe push-dry-run`
+  (остаётся ambiguous: P3c отложен, §7), `./scripts/x.sh`, `scripts/x.sh --flag`. Общее правило «файл `*.sh` — не оболочка»
   отклонено в v0.8 (внешнее Plan Review оператора, B1): оно переводит 20 существующих
   защитных ожиданий в ordinary, включая исполняющие `sed … e`, а принять такой остаточный
   риск может только оператор (ADR §3.28). Взято узкое P3 — только доказуемо инертные
@@ -236,8 +240,9 @@ pre-release `v5.0.0-rc.4` — оператор после merge; перенос 
 
 ## 4. Шаги
 
-1. RED: строки AC1/AC2 в табличных тестах падают на `main`; AC4/AC5 зелёные на `main`
-   (контроли, которые обязаны остаться зелёными).
+1. RED: RED-строки AC1/AC2 падают на `main`; регрессии AC1 (`python3 -I x.py "$x"`,
+   `curl -I …`, `--template '{{.state}}'`, литеральный publisher) зелёные и на `main`, и на
+   HEAD; AC4/AC5 зелёные на `main` (контроли, которые обязаны остаться зелёными).
 2. `shell_grammar.py`: quote-aware сканер слов (P1, используется только guard).
 3. Классификатор: P3a–P3b (признак динамики не меняется; P3c отложен).
 4. Guard: P4 и признак кавычек для слов `gh api` (сканер из шага 2 по сырому тексту
