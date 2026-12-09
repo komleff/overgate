@@ -1,7 +1,7 @@
 ---
 title: "Ложные блокировки read-only команд в commit-гейте и repository-mutation guard"
 status: draft
-version: "0.5"
+version: "0.6"
 date: 2026-12-09
 tags: [overgate, hooks, guard, false-positive, critical]
 related:
@@ -37,8 +37,13 @@ v0.4 → scoped re-review `CHANGES_REQUIRED` (L1 BLOCKER: пользовател
 подстановки `-I`/`--replace`/`--rpl` грамматикой содержимого не закрываются; L2
 ADVISORY). v0.5 — stop-loss §8: сужение скобок (R2/P2) вынесено в отдельную задачу
 (§7) вместе с готовой спецификацией из N1/M2/L1/L2; скобки остаются динамикой везде.
-Взят общий механизм строк подстановки из L1 (новый P2): он нужен и для R1 (`-I '[x]'`)
-и закрывает N5.
+Взят общий механизм строк подстановки из L1 (новый P2): он закрывает N5.
+v0.5 → scoped re-review `CHANGES_REQUIRED` (K1 BLOCKER: R1 в классификаторе недостижим
+без ослабления повторного разбора payload, а ослабление открывает обход через носители,
+склеивающие argv в shell — `exec sh -c "$*"`, `parallel :::`, `ssh`, `watch`; K2
+ADVISORY). v0.6: R1 для классификатора вынесено в ту же отдельную задачу (модель
+носителей); учёт кавычек остаётся только в guard для слов `gh api` (P4, O6 в guard);
+missing-value `-I`/`-J` — ambiguous только у `xargs` (K2).
 
 ## 1. Источник и gap
 
@@ -56,14 +61,18 @@ ADVISORY). v0.5 — stop-loss §8: сужение скобок (R2/P2) выне�
 | O3 | `python3 -c "d={1: 2}; print(d)"` (минимизация inline Python сессии) | commit-гейт (вне scope v0.5, §7) |
 | O4 | `sed -n '1,40p' scripts/tests/commit-command-classifier.test.sh; grep -c "expect\|assert" scripts/tests/commit-command-classifier.test.sh` | commit-гейт |
 | O5 | `for n in 22 30; do gh api repos/komleff/overgate/pulls/$n --jq .title; done` | mutation guard |
-| O6 | `gh api "repos/komleff/overgate/commits/d9a4b3a/check-runs?per_page=100" --jq '.check_runs[].name'` | mutation guard и commit-гейт |
+| O6 | `gh api "repos/komleff/overgate/commits/d9a4b3a/check-runs?per_page=100" --jq '.check_runs[].name'` | mutation guard (в scope) и commit-гейт (вне scope v0.6, §7: остаётся блоком) |
 
 **As-built** (воспроизведено прямым вызовом `classify_command` / `_check_command`;
 подтверждено Plan Review):
 
 - R1. `_tokenize` (`commit_command_classifier.py:847`, `shlex` posix) снимает кавычки, а
   `_DYNAMIC` (`:97`, `[$`*?\[\]{}]`) не различает кавычки. Glob-символы `* ? [ ]` в
-  кавычках литеральны для shell. RED (ambiguous на `main`): O6;
+  кавычках литеральны для shell. В **guard** для слов `gh api` это исправляется (P4, O6):
+  `gh` argv в shell не склеивает. В **классификаторе** — вне scope v0.6 (§7, K1):
+  неизвестный носитель может склеить argv в строку shell (`exec sh -c "$*"`), и glob в
+  кавычках снова станет активным; для различения нужна модель носителей. Ложные
+  блокировки, остающиеся до отдельной задачи: O6 в commit-гейте;
   `curl -sS "https://h/?q=1" -o "$f"`; `curl -sS "https://h/a[1]" "$u"`;
   `python3 -c "print('a*b')" "$x"`; `gh api repos/o/r/pulls/1 --jq '.[].sha' "$x"`.
 - R2 (вне scope v0.5, §7). Скобки считаются динамикой и в словах-данных, хотя shell
@@ -73,8 +82,7 @@ ADVISORY). v0.5 — stop-loss §8: сужение скобок (R2/P2) выне�
 - R8. Пользовательская строка подстановки (`-I`/`--replace`/`-J`/`--rpl`) проверяется
   только у `xargs` (`_classify_xargs_wrapper`, `:1272`). У `parallel` и прочих она не
   проверяется: `parallel -I @@ @@ commit -m x ::: /usr/bin/gi?` → ordinary уже на `main`
-  (N5). После R1 тот же класс получила бы квотированная строка с glob-символами
-  (`parallel -I '[x]' '[x]' commit …`).
+  (N5).
 - R3. Текст отказа ambiguous (`check-tests-before-commit.sh:254–256`) предписывает
   «явный git commit» и для команд без коммита.
 - R4. `_gh_api_endpoint` (`check-repository-mutation.py:887–890`) отказывает любому
@@ -99,8 +107,8 @@ ADVISORY). v0.5 — stop-loss §8: сужение скобок (R2/P2) выне�
 - R7 (вне scope). `git grep` всегда ambiguous: `-O`/`--open-files-in-pager` запускает
   команду. Остаток og-24y, §7.
 
-**Gap.** Учитывать кавычки для glob-символов (R1), проверять пользовательские строки
-подстановки в общем пути носителя (R8), перестать считать скрипт `*.sh` оболочкой (R5, R6),
+**Gap.** Проверять пользовательские строки подстановки в общем пути носителя (R8),
+перестать считать скрипт `*.sh` оболочкой (R5, R6),
 допустить `gh api` с динамическим endpoint только в доказуемо безопасной форме (R4) и
 исправить тексты отказов (R3). Принцип ADR §3.30 «ambiguous → block» сохраняется: сужение
 идёт доказательством, а не догадкой, поэтому новый ADR не нужен. Ветка GET для `gh api` —
@@ -108,21 +116,15 @@ ADVISORY). v0.5 — stop-loss §8: сужение скобок (R2/P2) выне�
 
 ## 2. Правила (HOW, нормативно для реализации)
 
-**P1. Кавычки (R1).** Признак динамики слова вычисляется по исходному тексту с учётом
-кавычек текущего уровня разбора: `$` и обратная кавычка активны вне кавычек и в двойных
+**P1. Кавычки только для слов `gh api` в guard (R1, K1).** Классификатор
+(`commit_command_classifier.py`) признак динамики не меняет: `_DYNAMIC` и `_is_dynamic`
+как на `main`. В guard прежняя семантика `parser._is_dynamic` сохраняется везде, кроме
+слов `gh api` в ветках P4 и O6: там guard берёт признак динамики по сырому тексту
+сегмента с учётом кавычек — `$` и обратная кавычка активны вне кавычек и в двойных
 кавычках; `* ? [ ]` активны только вне кавычек; экранированный символ вне кавычек
-литерален; `$'…'` и `$"…"` считаются динамикой. Вложенные строки (payload непрозрачной
-обёртки, `env -S`, значение alias, `eval`, xargs) пересчитывают признак по своим
-кавычкам и не наследуют «в кавычках» снаружи (A1). Сигнатура `_tokenize` не меняется
-(её использует guard); quote-aware сканер слов — новая функция в общем модуле
-`.claude/hooks/shell_grammar.py`, без копии в классификаторе (A2, канон single-source).
-Скобки `{`/`}` остаются динамикой **везде, независимо от кавычек** (stop-loss: R2 вне
-scope); P1 касается только `* ? [ ]`.
-
-P1 меняет признак динамики **только в классификаторе**. В guard (N2, N3) прежняя
-семантика `parser._is_dynamic` сохраняется везде, кроме слов `gh api` в ветках P4 и O6:
-там guard берёт признак кавычек тем же сканером из `shell_grammar.py` по сырому тексту
-сегмента, и только для `$`, обратной кавычки и `* ? [ ]`. Скобки в словах `gh`
+литерален; `$'…'` и `$"…"` — динамика. Сканер — новая функция в общем модуле
+`.claude/hooks/shell_grammar.py` (A2, канон single-source); сигнатура `_tokenize` не
+меняется. `gh` argv в shell не склеивает, поэтому кавычки здесь доказательны. Скобки в словах `gh`
 (endpoint и значения `-f`/`-F`/`--field`/`--raw-field`) остаются динамикой независимо от
 кавычек: `gh` сам подставляет `{owner}`, `{repo}`, `{branch}`, а `{branch}` может быть
 `main`.
@@ -132,9 +134,11 @@ P1 меняет признак динамики **только в классиф
 имени команды: если в argv есть `-I <s>`, `-I<s>`, `--replace=<s>`, `-J <s>` или
 `--rpl '<tag> …'` (тег — первое слово значения), то слово в позиции исполняемого
 кандидата (head в `_classify_execution_candidates`), содержащее `<s>`/`<tag>`,
-считается динамикой. Пустая или отсутствующая строка после `-I`/`-J` — ambiguous, как у
-`xargs`. `curl -I URL`, `cc -I inc inc/x.c` остаются ordinary: ambiguous возникает только
-при head-плейсхолдере с хвостом `commit`/динамикой.
+считается динамикой. Пустая или отсутствующая строка после `-I`/`-J` — ambiguous только
+у `xargs` (как сейчас); в общем пути строка подстановки просто не собирается (K2:
+`curl https://h/ -I`, `curl -O -J` остаются ordinary). `curl -I URL`, `cc -I inc inc/x.c`
+остаются ordinary: ambiguous возникает только при head-плейсхолдере с хвостом
+`commit`/динамикой.
 
 **P3. Скрипт `*.sh` — не оболочка (R5, R6).** Носителем shell считается executable, имя
 которого оканчивается на `sh`, но не на `.sh` (`sh`, `bash`, `zsh`, `dash`, `ssh`, `fish` —
@@ -175,8 +179,9 @@ IN: `.claude/hooks/shell_grammar.py`, `.claude/hooks/commit_command_classifier.p
 `.memory-bank/activeContext.md` (одна запись); `.bd-intents/ccr-a5d4aaca-oxralz.jsonl`
 (A6).
 
-OUT: сужение скобок R2 (O1–O3, `curl -w "%{…}"`, словари в inline Python) — отдельная
-задача §7; анализ значений переменных цикла; неквотированный динамический endpoint `gh api`;
+OUT: учёт кавычек (R1) и сужение скобок (R2) в классификаторе — O1–O3, O6 в commit-гейте,
+`curl -w "%{…}"`, URL с `?`, jq-фильтры, словари в inline Python — отдельная задача §7
+(модель носителей); анализ значений переменных цикла; неквотированный динамический endpoint `gh api`;
 посегментные доказательства `sed`/`awk` (не нужны после P3); `git grep` (R7);
 существующие пробелы guard из §7; деградированный режим (§3.40), `pre-bash.sh`,
 Windows-маршрут, `shell_comment_parser.py`/merge-ready gate; выпуск и версия — решение
@@ -186,8 +191,8 @@ Windows-маршрут, `shell_comment_parser.py`/merge-ready gate; выпуск
 
 1. RED: строки AC1/AC2 в табличных тестах падают на `main`; AC4/AC5 зелёные на `main`
    (контроли, которые обязаны остаться зелёными).
-2. `shell_grammar.py`: quote-aware сканер слов (P1).
-3. Классификатор: P1, P2, P3.
+2. `shell_grammar.py`: quote-aware сканер слов (P1, используется только guard).
+3. Классификатор: P2, P3 (признак динамики не меняется).
 4. Guard: P4 и признак кавычек для слов `gh api` (сканер из шага 2 по сырому тексту
    сегмента); остальные вызовы `parser._is_dynamic` в guard не меняются.
 5. Тексты P5.
@@ -199,10 +204,9 @@ Windows-маршрут, `shell_comment_parser.py`/merge-ready gate; выпуск
 
 Все строки ниже вносятся в тесты буквально.
 
-**AC1 — классификатор, ожидается `ordinary`:** O4, O6;
-R1: `curl -sS "https://h/?q=1" -o "$f"`; `curl -sS "https://h/a[1]" "$u"`;
-`python3 -c "print('a*b')" "$x"`; `gh api repos/o/r/pulls/1 --jq '.[].sha' "$x"`;
-P2 не ломает обычные `-I`: `curl -I https://h/`; `cc -I inc inc/x.c`;
+**AC1 — классификатор, ожидается `ordinary`:** O4;
+P2 не ломает обычные `-I`/`-J`: `curl -I https://h/`; `curl https://h/ -I`;
+`curl -O -J https://h/f`; `cc -I inc inc/x.c`;
 `echo a; sed -n '1,40p' x.sh`; `sed -n '1,40p' x.sh | head -20`;
 og-24y и R6: `rm scripts/diag-commit-tier-windows.sh`;
 `.claude/tools/run-python.sh -I scripts/install-overgate.py network-diagnose --probe push-dry-run`;
@@ -323,8 +327,10 @@ Edge/error: ошибка токенизации → ambiguous (как сейча
 `python3 -c "import os; os.system('gi* commit -m x')"`. (N5 `parallel -I @@` закрывается
 этим PR через P2.)
 
-Сужение скобок (R2) — отдельная задача `tmp:brace-placeholder-narrowing`: O1–O3 и
-`curl -w "%{…}"`. Готовая спецификация из Plan Review PR #31: правило brace expansion для
+Учёт кавычек (R1) и сужение скобок (R2) в классификаторе — отдельная задача
+`tmp:brace-placeholder-narrowing` (модель носителей): O1–O3, O6 в commit-гейте,
+`curl -w "%{…}"`, URL с `?`, jq-фильтры. Условие K1: различать носители, склеивающие argv
+в строку shell (`exec sh -c "$*"`, `parallel :::`, `ssh`, `watch`), и носители данных. Готовая спецификация из Plan Review PR #31: правило brace expansion для
 слов-данных; плейсхолдер в исполняемой позиции по содержимому скобок (грамматика v0.4
 §2 P2, включая `parallel --plus` и `@` у `rush`, L2); скобки у `gh` в guard остаются
 динамикой (N2); контроли AC4 v0.4. Блокер L1 закрыт этим PR (P2).
