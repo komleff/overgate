@@ -34,6 +34,10 @@ ENTRY, run, make_tree = dispatch.ENTRY, dispatch.run, dispatch.make_tree
 GUARD = "check-repository-mutation.py"
 PUBLISH = "check-merge-ready.py"
 CLASSIFIER = "commit_command_classifier.py"
+# Учитываются только запуски скриптов проверок. Прочие вызовы launcher (на macOS без
+# нативного timeout помощник времени работает через `run-python.sh -c …`) в трассу не
+# входят: их число зависит от платформы, а не от того, какие проверки исполнились.
+CHECK_SCRIPTS = (GUARD, PUBLISH, CLASSIFIER)
 
 # Прослойка launcher: журнал запусков и прозрачная передача вызова настоящему launcher.
 LOGGING_LAUNCHER = """#!/bin/sh
@@ -99,7 +103,8 @@ class DispatcherFalseBlocks(unittest.TestCase):
             "OVERGATE_LAUNCH_LOG": str(self.log),
             "OVERGATE_SUITE_MARKER": str(self.marker),
         })
-        launched = self.log.read_text(encoding="utf-8").split() if self.log.exists() else []
+        logged = self.log.read_text(encoding="utf-8").split() if self.log.exists() else []
+        launched = [name for name in logged if name in CHECK_SCRIPTS]
         self.assertFalse(self.marker.exists(), f"тяжёлый набор не должен запускаться: {command}")
         return code, err, launched
 
