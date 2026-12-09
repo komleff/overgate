@@ -1,7 +1,7 @@
 ---
 title: "Ложные блокировки read-only команд в commit-гейте и repository-mutation guard"
 status: ready
-version: "0.10.1"
+version: "0.10.2"
 date: 2026-12-09
 tags: [overgate, hooks, guard, false-positive, critical]
 related:
@@ -69,6 +69,14 @@ v0.10 → внутренний scoped re-review `PLAN_READY` (2 ADVISORY: пом
 различение RED и регрессий в шаге 1) — внесены текстом в v0.10.1 после коммитов
 реализации, до QA. Новая находка Developer: `sed 1e f` → ordinary на `main` (fail-open, вне
 scope) — заявка `tmp:sed-e-command-gap`.
+Реализация и проверка: Code Review `7079785` — CHANGES_REQUESTED (B1/B2 fail-open через
+затёртую арифметику, B3 Windows), fix `fccce2f`, `ba0ec17` → scoped re-review APPROVED;
+QA `ba0ec17` — FAIL (D1: динамическое значение глобальной опции gh), fix `4bda1d7` →
+affected QA PASS, scoped re-review APPROVED. v0.10.2: P4 явно фиксирует литеральные
+`-R`/`--repo`/`--hostname` (advisory QA). Pre-existing Critical (вне scope, эскалирован
+оператору): затёртая `$((…))` как значение опции `gh` съедает опцию метода —
+`tmp:gh-arith-option-swallow`; `gh api -q $(echo) --method=DELETE …` —
+`tmp:gh-cmdsub-option-swallow`.
 
 ## 1. Источник и gap
 
@@ -195,6 +203,8 @@ scope) — заявка `tmp:sed-e-command-gap`.
 - все `$`, `` ` ``, `$(` в нём внутри двойных кавычек; неквотированных glob-символов нет;
 - нет `-X`/`--method` в любой форме (`-XPUT`, `--method=…`);
 - нет `-f`, `-F`, `--field`, `--raw-field`, `--input` в любой форме;
+- глобальные опции `gh` `-R`/`--repo`/`--hostname` допустимы только с литеральным значением;
+  динамическое значение (в любой форме, в кавычках тоже) → block (D1 QA, `4bda1d7`);
 - прочие опции только из allowlist вывода: `--jq`/`-q`, `--template`/`-t`, `--paginate`,
   `--slurp`, `--silent`, `--include`/`-i`, `--verbose`; `-H` не допускается;
 - все прежние литеральные проверки (merge-regex, GraphQL, protected ref) действуют
