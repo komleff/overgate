@@ -442,7 +442,10 @@ p6_allow "--method title and body file" "gh api --method PATCH repos/O/R/pulls/3
 p6_allow "--method= raw body with jq" "gh api --method=PATCH repos/O/R/pulls/31 --raw-field body=x --jq .html_url"
 p6_allow "-XPATCH --field=title" "gh api -XPATCH repos/O/R/pulls/31 --field=title=x"
 p6_allow "lowercase method" "gh api -X patch repos/O/R/pulls/31 -f title=x"
-p6_allow "body from stdin" "gh api -X PATCH repos/O/R/pulls/31 -F body=@-"
+# `@-` (stdin) публикует любой файл (`< .env …`, `cat .env | …`) — block (решение PM).
+p6_block "body from stdin" "gh api -X PATCH repos/O/R/pulls/31 -F body=@-"
+p6_block "body from redirected stdin" "< .env gh api -X PATCH repos/O/R/pulls/31 -F body=@-"
+p6_block "body from piped stdin" "cat .env | gh api -X PATCH repos/O/R/pulls/31 -F body=@-"
 # Block, P6.0: не-GET для pulls в любом написании метода.
 p6_block "P6.0 --method PATCH state" "gh api --method PATCH repos/O/R/pulls/31 -f state=closed"
 p6_block "P6.0 --method= PATCH base" "gh api --method=PATCH repos/O/R/pulls/31 -f base=main"

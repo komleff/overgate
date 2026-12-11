@@ -708,7 +708,7 @@ GraphQL закрыт (`gh pr edit` → HTTP 403), а REST `gh api -X PATCH repos
    `parallel`, обёртки, alias), с точным текстом сегмента (`_raw_text_is_exact`), каждое
    указание метода — `PATCH`, endpoint литеральный `repos/<owner>/<repo>/pulls/<номер>` по
    строгой грамматике, поля только `title`/`body` с точным ключом, `body=@<путь>` — только
-   относительный путь внутри `.overgate-runtime/` (или `@-`), без `--input`, `-H`,
+   относительный путь внутри `.overgate-runtime/`; `@-` не допускается, без `--input`, `-H`,
    `-R`/`--repo`/`--hostname` и иных опций, кроме литерального `--jq`/`-q`.
 Для `body=@` проверяется `realpath` (обычный файл внутри `.overgate-runtime/`, `cd` в той же
 команде — блок). Merge, `base`, `maintainer_can_modify`, ветки и refs не открываются; `state`

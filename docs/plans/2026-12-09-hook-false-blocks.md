@@ -253,7 +253,7 @@ ref), чтобы их причины отказа не менялись (AC3). �
   `.overgate-runtime/`, без `..` и без абсолютного пути (как у trusted publisher,
   `.claude/rules/large-payloads.md`); `realpath` файла — обычный файл внутри
   `<корень репозитория>/.overgate-runtime/` (симлинк наружу → block); если в той же команде
-  есть `cd`/`pushd` — block; иначе block; `@-` (stdin) допускается. Гонка «подмена после
+  есть `cd`/`pushd` — block; иначе block; `@-` (stdin) → block. Гонка «подмена после
   проверки» не закрывается: `gh` читает файл сам (известное ограничение);
 - нет `--input`, `-H`/`--header`, `-R`/`--repo`/`--hostname`, `--paginate`, `--slurp`, иных
   опций, кроме `--jq`/`-q` с литеральным значением.
@@ -427,8 +427,7 @@ Windows зелёный на final HEAD.
 `gh api -X PATCH repos/O/R/pulls/31 -F body=@.overgate-runtime/b.md`;
 `gh api --method PATCH repos/O/R/pulls/31 -f title=x -F body=@.overgate-runtime/b.md`;
 `gh api --method=PATCH repos/O/R/pulls/31 --raw-field body=x --jq .html_url`;
-`gh api -XPATCH repos/O/R/pulls/31 --field=title=x`; `gh api -X patch repos/O/R/pulls/31 -f title=x`;
-`gh api -X PATCH repos/O/R/pulls/31 -F body=@-`.
+`gh api -XPATCH repos/O/R/pulls/31 --field=title=x`; `gh api -X patch repos/O/R/pulls/31 -f title=x`.
 Guard block, P6.0 (RED на `main`): `gh api --method PATCH repos/O/R/pulls/31 -f state=closed`;
 `gh api --method=PATCH repos/O/R/pulls/31 -f base=main`;
 `gh api --method PATCH repos/O/R/pulls/31 -F maintainer_can_modify=false`;
@@ -446,7 +445,10 @@ Guard block, поля: `-f 'title[]=x'`; `-f 'body[a]=x'`; `-fstate=closed`; `--
 Guard block, путь тела: `-F body=@/etc/hostname`; `-F body=@../x`; `-F body=@.env`;
 `-F body=@.overgate-runtime/../.env` (каждый с `gh api -X PATCH repos/O/R/pulls/31`);
 симлинк `.overgate-runtime/s → ../.env` с `-F body=@.overgate-runtime/s`;
-`cd /tmp && gh api -X PATCH repos/O/R/pulls/31 -F body=@.overgate-runtime/b.md`.
+`cd /tmp && gh api -X PATCH repos/O/R/pulls/31 -F body=@.overgate-runtime/b.md`;
+stdin: `gh api -X PATCH repos/O/R/pulls/31 -F body=@-`;
+`< .env gh api -X PATCH repos/O/R/pulls/31 -F body=@-`;
+`cat .env | gh api -X PATCH repos/O/R/pulls/31 -F body=@-`.
 Guard block, нормализация (P6.0): `gh api --method PATCH repos/O/R/pull%73/31 -f base=main`.
 AC3 для P6.0: причина `gh api --method PUT pull merge` остаётся «pull-request merge mutation is
 operator-only» (литеральные проверки идут раньше P6.0).
