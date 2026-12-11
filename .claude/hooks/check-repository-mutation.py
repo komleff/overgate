@@ -1138,11 +1138,23 @@ def _pr_body_path_proven(path: str, cwd_stable: bool) -> bool:
     if root is None:
         return False
     try:
-        runtime = os.path.realpath(os.path.join(root, _GH_PR_PATCH_RUNTIME))
-        target = os.path.realpath(os.path.join(os.getcwd(), path))
-        if target == runtime or os.path.commonpath([runtime, target]) != runtime:
+        # Команда идёт из корня репозитория: относительный путь gh разрешит от него же.
+        cwd = os.getcwd()
+        if os.path.realpath(cwd) != os.path.realpath(root):
             return False
-        return stat.S_ISREG(os.stat(target).st_mode)
+        # Ни `.overgate-runtime`, ни промежуточный каталог, ни сам файл не могут быть
+        # симлинком: сравнение после realpath с уже разрешённым каталогом пропускало
+        # `.overgate-runtime → .` и ссылку на внешний каталог (QA PR #31, D2).
+        current = cwd
+        for index, part in enumerate(parts):
+            current = os.path.join(current, part)
+            mode = os.lstat(current).st_mode
+            last = index == len(parts) - 1
+            if not (stat.S_ISREG(mode) if last else stat.S_ISDIR(mode)):
+                return False
+        runtime = os.path.realpath(os.path.join(root, _GH_PR_PATCH_RUNTIME))
+        target = os.path.realpath(current)
+        return target != runtime and os.path.commonpath([runtime, target]) == runtime
     except (OSError, ValueError):
         return False
 

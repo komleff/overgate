@@ -485,6 +485,29 @@ p6_block "eval cd before body file" "eval \"cd ../evil\"; $P6_PR -F body=@.overg
 p6_block "eval cd and body file" "eval 'cd ../evil' && $P6_PR -F body=@.overgate-runtime/b.md"
 p6_block "trap cd before body file" "trap 'cd ../evil' DEBUG; $P6_PR -F body=@.overgate-runtime/b.md"
 p6_block "second segment before body file" "true; $P6_PR -F body=@.overgate-runtime/b.md"
+# QA PR #31, D2: сам каталог `.overgate-runtime` — симлинк (на корень или наружу).
+P6_LINK_ROOT="$GUARD_TEST_TMP/p6-link-root"
+P6_LINK_OUT="$GUARD_TEST_TMP/p6-link-out"
+P6_OUTSIDE="$GUARD_TEST_TMP/p6-outside"
+mkdir -p "$P6_OUTSIDE"
+printf 'SECRET=x\n' > "$P6_OUTSIDE/b.md"
+for repo in "$P6_LINK_ROOT" "$P6_LINK_OUT"; do
+  git init -q "$repo"
+  printf 'SECRET=x\n' > "$repo/.env"
+done
+ln -s . "$P6_LINK_ROOT/.overgate-runtime"
+ln -s "$P6_OUTSIDE" "$P6_LINK_OUT/.overgate-runtime"
+p6_block_in() {
+  local name="$1" repo="$2" command="$3" out rc
+  if [ ! -L "$repo/.overgate-runtime" ]; then
+    printf 'SKIP P6: %s (симлинки недоступны)\n' "$name"; return
+  fi
+  out="$(cd "$repo" && payload "$command" | "$RUNNER" "$HOOK" 2>&1)"; rc=$?
+  if [ "$rc" -eq 2 ]; then printf 'PASS block P6: %s\n' "$name"; pass=$((pass+1))
+  else printf 'FAIL expected block P6: %s (rc=%s, out=%s)\n' "$name" "$rc" "$out" >&2; fail=$((fail+1)); fi
+}
+p6_block_in "runtime dir is symlink to root" "$P6_LINK_ROOT" "$P6_PR -F body=@.overgate-runtime/.env"
+p6_block_in "runtime dir is symlink outside" "$P6_LINK_OUT" "$P6_PR -F body=@.overgate-runtime/b.md"
 # Block, как на main.
 p6_block "-X PATCH state" "$P6_PR -f state=closed"
 p6_block "-X PATCH base" "$P6_PR -f base=main"
