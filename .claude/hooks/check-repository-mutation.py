@@ -541,11 +541,12 @@ def _push_positionals(tail: Sequence[str]) -> tuple[List[str], bool]:
     return positionals, explicit_repo
 
 
-def _push_has_unquoted_command_substitution(tail: Sequence[str]) -> bool:
-    """Q2/R3: неквотированная подстановка команды даёт неизвестное число слов."""
+def _push_has_unquoted_multiword(tail: Sequence[str]) -> bool:
+    """Q2/R3, R3b: неквотированная динамика любого вида, кроме арифметики (она даёт
+    одно слово), — неизвестное число слов argv."""
 
     return any(
-        kind == parser.DYNAMIC_COMMAND and not quoted
+        kind != parser.DYNAMIC_ARITHMETIC and not quoted
         for word in tail
         for _, _, kind, quoted in parser._dynamic_markers(word)
     )
@@ -846,11 +847,11 @@ def _check_git_once(
         if "--delete" in lowered or "-d" in lowered:
             return "remote branch deletion is forbidden for AI agents"
         refspecs = _push_refspecs(tail)
-        # Q2/R3 (план P0): при неквотированной подстановке команды число слов
-        # неизвестно (`-o $(echo 1 origin) HEAD:main`), и первый литеральный
-        # позиционный аргумент remote не считается: проверяется каждый.
+        # Q2/R3, R3b (план P0): при неквотированной динамике (кроме арифметики) число
+        # слов неизвестно (`-o $(echo 1 origin) HEAD:main`, `-o $X HEAD:main`), и первый
+        # литеральный позиционный аргумент remote не считается: проверяется каждый.
         candidates = refspecs
-        if _push_has_unquoted_command_substitution(tail):
+        if _push_has_unquoted_multiword(tail):
             candidates = _push_positionals(tail)[0]
         # Empty-source refspec deletes a remote ref: `:branch` is equivalent
         # to `--delete branch`. This remains true when repository is supplied

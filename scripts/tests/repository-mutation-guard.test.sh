@@ -795,6 +795,18 @@ expect_block_reason "P0 AC1 R1b quoted cmdsub with inner paren" 'gh api -q "$(ec
 expect_block_reason "P0 AC1 R2a cmdsub injects -XDELETE" 'gh api repos/o/r/git/refs/heads/main $(echo -XDELETE)' "$GH_DYN"
 expect_block_reason "P0 AC1 R2b -q cmdsub injects -XDELETE" 'gh api repos/o/r/git/refs/heads/main -q $(echo . -XDELETE)' "$GH_DYN"
 expect_block_reason "P0 AC1 R3a push -o multiword cmdsub" 'git push -o $(echo 1 origin) HEAD:main' "$P0_PUSH"
+# R3b (v0.6.2): любая неквотированная динамика, кроме арифметики, — тоже неизвестное
+# число слов; rc=0 на a2dc694 и 103aad1.
+expect_block_reason "P0 AC6 R3b push -o multiword variable" 'X="1 origin"; git push -o $X HEAD:main' "$P0_PUSH"
+# Регрессия allow (v0.6.2): обычные push рабочей ветки с динамикой.
+expect_allow "P0 push quoted branch variable" 'git push origin "$BRANCH"'
+expect_allow "P0 push unquoted branch variable" 'git push origin $BRANCH'
+expect_allow "P0 push braced branch variable" 'git push origin ${BRANCH}'
+expect_allow "P0 push remote and branch variables" 'git push $REMOTE $BRANCH'
+expect_allow "P0 push -u HEAD" 'git push -u origin HEAD'
+expect_allow "P0 push -u feature branch" 'git push -u origin feature/x'
+expect_allow "P0 push current branch cmdsub" 'git push origin $(git branch --show-current)'
+expect_allow "P0 push arithmetic refspec" 'git push origin $((1))'
 
 # AC6 (Q4, Q5): тоже rc=0 на a2dc694 до правки.
 P0_EP="repos/o/r/git/refs/heads/main"
@@ -839,9 +851,7 @@ expect_allow "P0 AC2 K3 paginate jq" "gh api --paginate repos/o/r/pulls --jq '.[
 expect_allow "P0 AC2 K4 GET fields and -q" 'gh api -X GET search/issues -f q=x -q .total_count'
 expect_allow "P0 AC2 K6 graphql query and -F owner" 'gh api graphql -f query="$(cat q.graphql)" -F owner="$O"'
 expect_allow "P0 AC2 K7 env wrapper quoted jq" 'env A=1 gh api repos/o/r/pulls --jq "$F"'
-# K8 (`gh api repos/{owner}/{repo}/pulls`) здесь не закреплён: Q4 считает его литералом,
-# но прежняя проверка P1 (фигурные скобки gh — динамика, `{branch}` бывает `main`)
-# блокирует его и на a2dc694; вопрос передан PM.
+# K8 вне AC2 по v0.6.2: блокирует прежняя P1-проверка.
 expect_allow "P0 AC2 K9 loop quoted endpoint" 'for n in 1 2; do gh api "repos/O/R/pulls/$n" --jq .title; done'
 expect_allow "P0 AC2 K10 partly quoted endpoint" 'gh api repos/O/R/pulls/"$n" --jq .title'
 expect_allow "P0 AC2 K11 quoted endpoint paginate" "gh api \"repos/O/R/pulls/\$n\" --paginate --jq '.[].sha'"
@@ -858,6 +868,8 @@ expect_block "P0 AC3 BODY4 process substitution" 'cat <(gh api repos/o/r/git/ref
 expect_block "P0 AC3 BODY5 backticks inside arithmetic" 'echo $(( `gh api repos/o/r/git/refs/heads/main -X DELETE` ))'
 # AC3: смена ожидания по плану P0 AC3 — было allow, становится block (Q4, Q5).
 expect_block_reason "P0 AC3 C1 arithmetic with -X GET" 'gh api -q $((1)) -X GET "repos/o/r/pulls/$n"' "$GH_DYN"
+# Арифметика отключает сырые слова P4 (Q3), v0.6.2.
+expect_block "P0 AC3 quoted arithmetic in endpoint" 'gh api "repos/o/r/pulls/$((n+1))" --jq .title'
 expect_block_reason "P0 AC3 K2 unquoted jq variable" 'gh api repos/o/r/pulls --jq $F' "$GH_DYN"
 expect_block_reason "P0 AC3 K5 unquoted arithmetic without method" 'gh api repos/o/r/pulls/1 -q .head.sha $((0))' "$GH_DYN"
 expect_block_reason "P0 AC3 -H quoted variable" 'gh api repos/o/r/pulls -H "$h"' "$GH_DYN"

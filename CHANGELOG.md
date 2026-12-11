@@ -21,7 +21,8 @@
 - Закрыты обходы через переменную в argv `gh api` (`E=-XDELETE; gh api …/heads/main $E`,
   `"$@"`, `$'…'`, brace и glob), через `eval` (в том числе `eval --`, `builtin eval`,
   `command eval`, вложенный `eval`, собранная строка `eval "$cmd"`), через `bash -c "$cmd"`
-  и динамическое имя команды, через `xargs`/`parallel`, которые дописывают argv `gh api`.
+  и динамическое имя команды, через `xargs`/`parallel`, которые дописывают argv `gh api`,
+  и через неквотированную переменную в argv `git push` (`X="1 origin"; git push -o $X HEAD:main`).
 
 ### Changed (allow → block)
 
@@ -29,6 +30,8 @@
   `-q .head.sha $((0))`; с динамическим заголовком или ключом поля: `-H "$h"`,
   `graphql -F "$k=$v"`. Квотированные формы (`--jq "$F"`, `-f q="… $(date)"`,
   `-F owner="$O"`) и endpoint в двойных кавычках без метода остаются allow.
+- `gh api` с арифметикой в endpoint (`"repos/o/r/pulls/$((n+1))"`): арифметика отключает
+  доказательство GET по сырым словам.
 - Динамика в аргументах `eval`: `eval "$(ssh-agent -s)"`, `eval "$(direnv export bash)"`.
 - Динамический payload оболочки: `bash -c "$cmd"`.
 - Динамическое имя команды: `$cmd`, `"$PY" x.py`, `"$t"` в цикле.
