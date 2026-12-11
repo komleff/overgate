@@ -1691,8 +1691,10 @@ def _check_command(
         return "ambiguous executable context contains protected repository mutation"
 
     # og-85w: знак результата арифметики неизвестен; проверяются оба чтения,
-    # блок любого из них — блок команды.
-    has_arithmetic = bool(parser._arithmetic_spans(command))
+    # блок любого из них — блок команды. Признак — надмножество: `$((` в тексте после
+    # склейки переносов. Сканер кавычек по сырому тексту здесь не годится: апостроф в
+    # комментарии или теле heredoc и `$(\⏎(` прятали арифметику (Code Review PR #34, B1).
+    has_arithmetic = "$((" in parser._splice_line_continuations(command)
     for negative in (False, True) if has_arithmetic else (False,):
         reason = _check_reading(
             command, negative=negative, has_arithmetic=has_arithmetic, git_env=git_env,

@@ -439,6 +439,16 @@ expect_in_main_repo() { # expect_in_main_repo <имя> <ожидаемый ко�
 expect_in_main_repo "og-85w plain push from main (control)" 2 'git push origin'
 expect_in_main_repo "og-85w negative arithmetic is an option" 2 'git push $((-4)) origin'
 expect_in_main_repo "og-85w negative arithmetic expression" 2 'git push $((0-4)) origin'
+# Code Review PR #34, B1: наличие арифметики определялось по сырому тексту. Апостроф в
+# комментарии или теле heredoc и перенос строки внутри `$(` прятали её от второго чтения.
+expect_in_main_repo "og-85w apostrophe in comment line" 2 \
+  "$(printf '%s\n%s' "# don't push feature" 'git push $((-4)) origin')"
+expect_in_main_repo "og-85w apostrophe in trailing comment" 2 \
+  "$(printf '%s\n%s' "git status # don't" 'git push $((0-4)) origin')"
+expect_in_main_repo "og-85w apostrophe in heredoc body" 2 \
+  "$(printf '%s\n' 'cat <<EOF >/dev/null' "it's fine" 'EOF' 'git push $((-4)) origin')"
+expect_in_main_repo "og-85w line continuation inside \$((" 2 \
+  "$(printf '%s\n%s' 'git push $(\' '(-4)) origin')"
 # AC3: IFS из цифр меняет число слов результата; с gh/git и арифметикой — fail-closed.
 # Кейс с GET без правила был бы allow (AC4), поэтому он краснеет при удалении правила.
 expect_block "og-85w AC3 IFS digits with gh arithmetic" 'IFS=1; gh api repos/O/R/issues/$((n)) --jq .title'
@@ -449,6 +459,8 @@ expect_allow "og-85w AC3 IFS read loop without gh/git" 'while IFS= read -r l; do
 expect_allow "og-85w AC3 IFS and arithmetic only in heredoc data" \
   "$(printf '%s\n' "git commit -q -F - <<'MSG'" 'fix: IFS и $((1)) в тексте' 'MSG')"
 expect_block "og-85w AC3 IFS export with git arithmetic" 'export IFS=1; git push -o $((11)) origin feature'
+expect_block "og-85w AC3 IFS after comment with apostrophe" \
+  "$(printf '%s\n%s' "# it's a note" 'IFS=1; gh api repos/O/R/issues/$((n)) --jq .title')"
 # AC4: read-only формы с арифметикой — без ложного блока.
 expect_allow "og-85w AC4 literal GET with --jq" 'gh api repos/O/R/pulls/1 --jq .title'
 expect_allow "og-85w AC4 arithmetic issue GET" 'gh api repos/O/R/issues/$((n)) --jq .title'
