@@ -23,6 +23,9 @@
   `command eval`, вложенный `eval`, собранная строка `eval "$cmd"`), через `bash -c "$cmd"`
   и динамическое имя команды, через `xargs`/`parallel`, которые дописывают argv `gh api`,
   и через неквотированную переменную в argv `git push` (`X="1 origin"; git push -o $X HEAD:main`).
+  Оператор в кавычках среди аргументов `eval` (`eval 'true' ';' 'gh pr merge 1'`) —
+  fail-closed. Прежний скан литералов носителя кода видит исходный текст подстановки
+  (`python3 -c "…os.system('$(echo gh pr merge 1)')"` по-прежнему блок).
 
 ### Changed (allow → block)
 

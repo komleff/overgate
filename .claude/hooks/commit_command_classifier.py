@@ -937,14 +937,27 @@ def _dynamic_marker(kind: str, quoted: bool, number: int) -> str:
 def _mark_dynamic(source: str) -> str:
     """Текст для токенизации guard: каждый динамический участок — один маркер."""
 
+    return _mark_dynamic_spans(source)[0]
+
+
+def _mark_dynamic_spans(source: str, first: int = 0) -> Tuple[str, List[Tuple[str, str]]]:
+    """То же, что ``_mark_dynamic``, и пары (маркер, исходный текст участка).
+
+    Нумерация с ``first``: вызывающий держит маркеры разных разборов различимыми и
+    по парам восстанавливает исходный текст для прежних проверок по тексту слов.
+    """
+
     parts: List[str] = []
+    originals: List[Tuple[str, str]] = []
     last = 0
-    for number, (start, end, kind, quoted) in enumerate(_dynamic_spans(source)):
+    for number, (start, end, kind, quoted) in enumerate(_dynamic_spans(source), first):
+        marker = _dynamic_marker(kind, quoted, number)
         parts.append(source[last:start])
-        parts.append(_dynamic_marker(kind, quoted, number))
+        parts.append(marker)
+        originals.append((marker, source[start:end]))
         last = end
     parts.append(source[last:])
-    return "".join(parts)
+    return "".join(parts), originals
 
 
 def _dynamic_markers(word: str) -> List[Tuple[int, int, str, bool]]:

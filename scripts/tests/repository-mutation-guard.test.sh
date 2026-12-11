@@ -841,6 +841,25 @@ expect_block_reason "P0 AC6 X5 bare dynamic executable" "$P0_CMD; \$cmd" "dynami
 expect_block_reason "P0 AC6 Y2 xargs appends -XDELETE" "echo -XDELETE | xargs gh api $P0_EP" "$GH_DYN"
 expect_block_reason "P0 AC6 Y2 xargs appends -X DELETE" "printf '%s\n' -X DELETE | xargs gh api $P0_EP" "$GH_DYN"
 
+# Code Review 6f44bd5, B1: маркер не стирает тело квотированной подстановки из argv
+# носителя кода — прежний скан литералов видит исходный текст (на a2dc694 rc=2).
+CR_OPAQUE="opaque executable contains protected repository mutation"
+expect_block_reason "P0 CR B1 python os.system cmdsub" "python3 -c \"import os; os.system('\$(echo gh pr merge 1)')\"" "$CR_OPAQUE"
+expect_block_reason "P0 CR B1 awk system git push" 'awk "BEGIN{system(\"$(echo git push origin HEAD:main)\")}"' "$CR_OPAQUE"
+expect_block_reason "P0 CR B1 awk system gh api DELETE" "awk \"BEGIN{system(\\\"\$(printf '%s' 'gh api -X DELETE repos/o/r/git/refs/heads/main')\\\")}\"" "$CR_OPAQUE"
+expect_block_reason "P0 CR B1 node execSync" "node -e \"require('child_process').execSync('\$(echo gh pr merge 1)')\"" "$CR_OPAQUE"
+expect_block_reason "P0 CR B1 ruby system" "ruby -e \"system('\$(echo gh pr merge 1)')\"" "$CR_OPAQUE"
+expect_block_reason "P0 CR B1 awk backticks" 'awk "BEGIN{system(\"`echo gh pr merge 1`\")}"' "$CR_OPAQUE"
+# B2: оператор в кавычках — слово argv eval, а не граница команды (на a2dc694 rc=0).
+CR_EVAL="quoted shell operator in eval arguments cannot prove safety"
+expect_block_reason "P0 CR B2 eval quoted ;" "eval 'echo hi' ';' 'gh pr merge 1'" "$CR_EVAL"
+expect_block_reason "P0 CR B2 eval quoted ; gh api DELETE" "eval 'true' ';' 'gh api -X DELETE repos/o/r/git/refs/heads/main'" "$CR_EVAL"
+expect_block_reason "P0 CR B2 eval quoted &&" "eval 'true' '&&' 'git push origin HEAD:main'" "$CR_EVAL"
+expect_block_reason "P0 CR B2 eval quoted |" "eval true '|' 'gh pr merge 1'" "$CR_EVAL"
+expect_block_reason "P0 CR B2 eval escaped &&" "eval true \\&\\& 'gh pr merge 1'" "$CR_EVAL"
+expect_block_reason "P0 CR B2 eval escaped ;" "eval true \\; 'gh pr merge 1'" "$CR_EVAL"
+expect_block_reason "P0 CR B2 command eval quoted ;" "command eval true ';' 'gh pr merge 1'" "$CR_EVAL"
+
 # AC2 и allow AC6: обязательный allow (K9–K11 — на базе после merge #31).
 expect_allow "P0 AC2 A5 quoted cmdsub in -f value" 'gh api -X GET search/issues -f q="repo:o/r is:open $(date +%F)"'
 expect_allow "P0 AC2 A6 graphql quoted cmdsub query" 'gh api graphql -f query="$(cat q.graphql)"'

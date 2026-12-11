@@ -200,6 +200,22 @@ class GuardError(RuntimeError):
     pass
 
 
+# Исходный текст участков под маркерами Q1 (маркер → текст) за один запуск guard.
+# Маркер нужен только новым правилам Q2/Q4/Q5; прежние проверки по тексту слов (скан
+# литералов носителя кода, литеральные правила gh) видят исходную запись, как до
+# маркеров: иначе тело `"$(echo gh pr merge 1)"` в argv python/awk пропадало
+# (Code Review 6f44bd5, B1).
+_MARKER_ORIGINALS: dict[str, str] = {}
+
+
+def _unmark(text: str) -> str:
+    """Текст с исходными участками вместо маркеров (неизвестный маркер остаётся)."""
+
+    return parser._DYNAMIC_MARKER.sub(
+        lambda match: _MARKER_ORIGINALS.get(match.group(0), match.group(0)), text
+    )
+
+
 def _run_git(
     argv: Sequence[str], env: dict[str, str], cwd: str | None, purpose: str
 ) -> "subprocess.CompletedProcess[str]":
@@ -1563,7 +1579,7 @@ def _check_gh(
         endpoint, endpoint_index, opaque_body = _gh_api_scan(tail, dynamic)
         if endpoint_index is not None and dynamic[endpoint_index]:
             raise GuardError("dynamic gh api endpoint cannot prove safety: " + _GH_API_DYNAMIC_HINT)
-    joined = " ".join(tail)
+    joined = _unmark(" ".join(tail))
     low = joined.lower()
     if re.search(r"/pulls/[^\s/]+/merge(?:[/?#\s]|$)", low):
         return "GitHub REST pull-request merge mutation is operator-only"
@@ -1594,6 +1610,7 @@ def _embedded_mutation_candidate(text: str) -> bool:
     to parse the guest language.
     """
 
+    text = _unmark(text)
     literal_words = parser._LITERAL_CODE_WORD.findall(text)
     # Preserve original token case for semantic parsers. gh's short repository
     # flag is case-sensitive: `-R` must not become `-r` before
@@ -1838,7 +1855,7 @@ def _check_words(
             raise GuardError(
                 f"dynamic executable name cannot prove safety: {_display_word(words[0])}"
             )
-        tail_text = " ".join(words[1:])
+        tail_text = _unmark(" ".join(words[1:]))
         tail_words = [word.lower() for word in parser._LITERAL_CODE_WORD.findall(tail_text)]
         if (
             _embedded_mutation_candidate(tail_text)
@@ -2019,6 +2036,22 @@ def _shape_segments(
     return result
 
 
+def _require_eval_segmentation(source: str, token_segments: Sequence[Sequence[str]]) -> None:
+    """Q5 (Code Review 6f44bd5, B2): оператор в кавычках — слово argv `eval`.
+
+    Токенизатор отдаёт `';'`, `'&&'`, `\\;` как разделитель и режет сегмент до `eval`,
+    а bash склеивает такие слова в код eval (`eval 'echo hi' ';' 'gh pr merge 1'`).
+    Сырые сегменты оператор в кавычках сохраняют словом; если разбиение расходится,
+    а в тексте есть `eval`, argv eval не доказуем — fail-closed.
+    """
+
+    if not any(_basename(word) == "eval" for segment in token_segments for word in segment):
+        return
+    raw = parser._raw_segments(source)
+    if raw is None or len(raw) != len(token_segments):
+        raise GuardError("quoted shell operator in eval arguments cannot prove safety")
+
+
 def _segments(
     command: str,
 ) -> Iterable[tuple[Sequence[str], Sequence | None, Sequence | None]]:
@@ -2043,13 +2076,17 @@ def _segments(
     # Q1 (план P0): подстановки, затёртая прежде арифметика и раскрытия параметров —
     # одно слово-маркер с видом и контекстом кавычек. Тела подстановок выше уже
     # извлечены из `shell_source` до замены и проверены.
-    tokenize_source = parser._mark_dynamic(shell_source)
+    tokenize_source, originals = parser._mark_dynamic_spans(
+        shell_source, len(_MARKER_ORIGINALS)
+    )
+    _MARKER_ORIGINALS.update(originals)
     tokens = parser._tokenize(tokenize_source)
     if tokens is None or uncertain_sub or uncertain_heredoc:
         if _MUTATION_WORDS.search(command):
             raise GuardError("ambiguous shell syntax contains protected-mutation candidate")
         return
     token_segments = list(parser._segments(tokens))
+    _require_eval_segmentation(tokenize_source, token_segments)
     shape = _shape_segments(tokenize_source, token_segments)
     # P1/P4 (Q3): сырые слова с признаком кавычек — только для текста без подстановок
     # и затёртых диапазонов и при точном совпадении с токенами во всех сегментах.
