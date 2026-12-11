@@ -397,6 +397,64 @@ expect_block "arithmetic after --jq hides -XDELETE" 'gh api --jq $((1)) -XDELETE
 expect_block "arithmetic after -q hides DELETE behind cd" 'cd . && gh api -q $((1)) --method=DELETE "repos/o/r/git/refs/heads/$B"'
 expect_block "arithmetic hides PATCH with fields" \
   'gh api --jq $((1)) --method=PATCH --jq $((1)) -fsha=0123abc --jq $((1)) -Fforce=true "repos/o/r/git/refs/heads/$B"'
+# og-85w: bash подставляет на место `$((…))` одно слово-число, а guard затирал его пробелами,
+# и значением опции становилась следующая настоящая опция метода. AC1 — RED на a2dc694.
+expect_block "og-85w AC1 --template arithmetic hides PUT merge" \
+  'n=1/merge; gh api --template $((1)) --method PUT "repos/O/R/pulls/$n"'
+expect_block "og-85w AC1 --hostname arithmetic hides DELETE main" \
+  'gh api --hostname $((1)) -XDELETE repos/o/r/git/refs/heads/main'
+expect_block "og-85w AC1 gh pr -R arithmetic hides merge" 'gh pr -R $((1)) merge 5'
+expect_block "og-85w AC1 push --push-option arithmetic hides main" 'git push --push-option $((1)) origin main'
+expect_block "og-85w AC1 push -o arithmetic hides HEAD:main" 'git push -o $((1)) origin HEAD:main'
+# AC2: опции со значением перед методом; литеральный и динамический endpoint, кавычки, перенос.
+for og85w_opt in -t -q --jq --template --hostname; do
+  expect_block "og-85w AC2 $og85w_opt PUT literal merge" \
+    "gh api $og85w_opt \$((1)) --method PUT repos/O/R/pulls/1/merge"
+  expect_block "og-85w AC2 $og85w_opt PUT dynamic merge" \
+    "n=1/merge; gh api $og85w_opt \$((1)) --method PUT \"repos/O/R/pulls/\$n\""
+  expect_block "og-85w AC2 $og85w_opt -XDELETE literal main" \
+    "gh api $og85w_opt \$((1)) -XDELETE repos/o/r/git/refs/heads/main"
+  expect_block "og-85w AC2 $og85w_opt -XDELETE dynamic main" \
+    "b=main; gh api $og85w_opt \$((1)) -XDELETE \"repos/o/r/git/refs/heads/\$b\""
+  expect_block "og-85w AC2 $og85w_opt -X PATCH dynamic main" \
+    "b=main; gh api $og85w_opt \$((1)) -X PATCH \"repos/o/r/git/refs/heads/\$b\" -F force=true"
+done
+expect_block "og-85w AC2 quoted arithmetic value" \
+  'n=1/merge; gh api --template "$((1))" --method PUT "repos/O/R/pulls/$n"'
+expect_block "og-85w AC2 newline inside arithmetic" \
+  "$(printf '%s\n%s' 'n=1/merge; gh api --template $((1+' '2)) --method PUT "repos/O/R/pulls/$n"')"
+expect_block "og-85w AC2 arithmetic glued into endpoint" \
+  'gh api --template x --method PUT "repos/O/R/pulls/$((n))/merge"'
+# Plan Review B1: результат арифметики может быть отрицательным и тогда это опция.
+# `git push $((-4)) origin` в bash — `git push -4 origin`, push текущей ветки.
+OG85W_MAIN_REPO="$GUARD_TEST_TMP/og85w-main"
+git init -q "$OG85W_MAIN_REPO"
+git -C "$OG85W_MAIN_REPO" symbolic-ref HEAD refs/heads/main
+expect_in_main_repo() { # expect_in_main_repo <имя> <ожидаемый код> <команда>
+  local name="$1" expected="$2" command="$3" out rc
+  out="$(cd "$OG85W_MAIN_REPO" && payload "$command" | "$RUNNER" "$HOOK" 2>&1)"; rc=$?
+  if [ "$rc" -eq "$expected" ]; then printf 'PASS on main: %s\n' "$name"; pass=$((pass+1))
+  else printf 'FAIL on main: %s (rc=%s, ожидался %s, out=%s)\n' "$name" "$rc" "$expected" "$out" >&2; fail=$((fail+1)); fi
+}
+expect_in_main_repo "og-85w plain push from main (control)" 2 'git push origin'
+expect_in_main_repo "og-85w negative arithmetic is an option" 2 'git push $((-4)) origin'
+expect_in_main_repo "og-85w negative arithmetic expression" 2 'git push $((0-4)) origin'
+# AC3: IFS из цифр меняет число слов результата; с gh/git и арифметикой — fail-closed.
+# Кейс с GET без правила был бы allow (AC4), поэтому он краснеет при удалении правила.
+expect_block "og-85w AC3 IFS digits with gh arithmetic" 'IFS=1; gh api repos/O/R/issues/$((n)) --jq .title'
+expect_block "og-85w AC3 IFS with dynamic DELETE" \
+  'IFS=1; b=main; gh api --template $((11)) -XDELETE "repos/o/r/git/refs/heads/$b"'
+expect_block "og-85w AC3 IFS with gh by path" 'IFS=1; /opt/homebrew/bin/gh api repos/O/R/issues/$((n)) --jq .title'
+expect_allow "og-85w AC3 IFS read loop without gh/git" 'while IFS= read -r l; do echo $((i+1)); done < f'
+expect_allow "og-85w AC3 IFS and arithmetic only in heredoc data" \
+  "$(printf '%s\n' "git commit -q -F - <<'MSG'" 'fix: IFS и $((1)) в тексте' 'MSG')"
+expect_block "og-85w AC3 IFS export with git arithmetic" 'export IFS=1; git push -o $((11)) origin feature'
+# AC4: read-only формы с арифметикой — без ложного блока.
+expect_allow "og-85w AC4 literal GET with --jq" 'gh api repos/O/R/pulls/1 --jq .title'
+expect_allow "og-85w AC4 arithmetic issue GET" 'gh api repos/O/R/issues/$((n)) --jq .title'
+expect_allow "og-85w AC4 echo arithmetic" 'echo $((1+2))'
+expect_allow "og-85w AC4 gh pr view arithmetic" 'gh pr view $((n))'
+expect_allow "og-85w AC4 git log arithmetic" 'git log -n $((n+1)) --oneline'
 # QA PR #31, D1: нормализация убирала глобальные опции gh вместе со значением до P1/P4,
 # и неквотированное значение после word splitting добавляло `-XPUT`. Любое динамическое
 # значение `-R`/`--repo`/`--hostname` — блок; литеральная форма с GET по-прежнему allow.

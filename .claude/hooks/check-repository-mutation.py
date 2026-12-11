@@ -1615,7 +1615,28 @@ def _check_words(
     return None
 
 
-def _segments(command: str) -> Iterable[tuple[Sequence[str], Sequence | None]]:
+def _fill_arithmetic(source: str, spans: Iterable[tuple[int, int]], negative: bool) -> str:
+    """og-85w: заменить каждое ``$((…))`` словом-заглушкой той же длины.
+
+    Bash подставляет на место арифметики одно слово-число и склеивает его с соседним
+    текстом. Затирание пробелами убирало это слово, и значением опции (`--template`,
+    `--hostname`, `-o`, …) становилась следующая настоящая опция метода. Заглушка из
+    цифр сохраняет число слов и смещения; переводы строки внутри арифметики тоже
+    заменяются — для оболочки они не разделяют команды. Результат может быть
+    отрицательным (`$((-4))` → опция `-4`), поэтому ``negative`` даёт второе чтение:
+    заглушку с ведущим ``-``.
+    """
+
+    chars = list(source)
+    for start, end in spans:
+        for index in range(max(start, 0), min(end, len(chars))):
+            chars[index] = "-" if negative and index == start else "0"
+    return "".join(chars)
+
+
+def _segments(
+    command: str, negative: bool = False
+) -> Iterable[tuple[Sequence[str], Sequence | None]]:
     command = parser._splice_line_continuations(command)
     arithmetic_blanked = parser._blank_ranges(command, parser._arithmetic_spans(command))
     heredocs, uncertain_heredoc = parser._heredoc_spans(arithmetic_blanked)
@@ -1632,9 +1653,11 @@ def _segments(command: str) -> Iterable[tuple[Sequence[str], Sequence | None]]:
             uncertain_sub = uncertain_sub or uncertain
 
     for payload in substitutions:
-        yield from _segments(payload)
+        yield from _segments(payload, negative)
 
-    tokenize_source = parser._blank_ranges(shell_source, parser._arithmetic_spans(shell_source))
+    tokenize_source = _fill_arithmetic(
+        shell_source, parser._arithmetic_spans(shell_source), negative
+    )
     tokens = parser._tokenize(tokenize_source)
     if tokens is None or uncertain_sub or uncertain_heredoc:
         if _MUTATION_WORDS.search(command):
@@ -1667,7 +1690,37 @@ def _check_command(
     ):
         return "ambiguous executable context contains protected repository mutation"
 
-    segments = list(_segments(command))
+    # og-85w: знак результата арифметики неизвестен; проверяются оба чтения,
+    # блок любого из них — блок команды.
+    has_arithmetic = bool(parser._arithmetic_spans(command))
+    for negative in (False, True) if has_arithmetic else (False,):
+        reason = _check_reading(
+            command, negative=negative, has_arithmetic=has_arithmetic, git_env=git_env,
+            git_cwd=git_cwd, git_context_override=git_context_override, depth=depth,
+            alias_shell=alias_shell,
+        )
+        if reason:
+            return reason
+    return None
+
+
+def _check_reading(
+    command: str, *, negative: bool, has_arithmetic: bool,
+    git_env: dict[str, str] | None, git_cwd: str | None, git_context_override: bool,
+    depth: int, alias_shell: bool,
+) -> str | None:
+    segments = list(_segments(command, negative))
+    # og-85w: при IFS из цифр результат `$((…))` дробится на несколько слов, и число
+    # слов argv не доказать. Дополнительные поля — пустые или цифровые позиционные
+    # слова; обход через них не найден, но для прямого вызова gh/git — fail-closed.
+    # `IFS` ищется в разобранных словах: тело heredoc (сообщение коммита) — данные.
+    words = [word for segment, _ in segments for word in segment]
+    if (
+        has_arithmetic
+        and any("IFS" in word for word in words)
+        and any(_basename(word) in {"gh", "git"} for word in words)
+    ):
+        raise GuardError("IFS with arithmetic expansion cannot prove gh/git argv")
     # Для !alias доказуем только отдельный вызов и его разобранные обёртки.
     # Составная оболочка может менять cwd/env между сегментами; не подменяем
     # её интерпретацию проверкой каждого сегмента в исходном Git-контексте.
