@@ -1664,7 +1664,10 @@ def _check_command(
         raise GuardError("compound shell alias cannot prove stable Git context")
     # P6.1: относительный путь тела PR проверяется от каталога guard; любая смена
     # каталога в команде (`cd`, `pushd`, `popd` в любом сегменте) отменяет доказательство.
-    cwd_changes = any(
+    # Смену каталога внутри строки (`eval "cd …"`, `trap 'cd …' DEBUG`) по словам не
+    # увидеть, поэтому путь тела доказуем, только если вся команда — один сегмент
+    # (Code Review PR #31 на 709cf43).
+    cwd_changes = len(segments) != 1 or any(
         _basename(word) in _CWD_CHANGING_COMMANDS for segment, _ in segments for word in segment
     )
     for segment, raw_words in segments:

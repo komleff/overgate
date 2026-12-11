@@ -479,6 +479,12 @@ else
   printf 'SKIP P6: symlink outside runtime (симлинки недоступны)\n'
 fi
 p6_block "cd before body file" "cd /tmp && gh api -X PATCH repos/O/R/pulls/31 -F body=@.overgate-runtime/b.md"
+# Code Review на 709cf43: смена каталога внутри строки eval/trap словом `cd` не видна.
+# Путь тела доказуем только для команды из одного сегмента — прямого gh.
+p6_block "eval cd before body file" "eval \"cd ../evil\"; $P6_PR -F body=@.overgate-runtime/b.md"
+p6_block "eval cd and body file" "eval 'cd ../evil' && $P6_PR -F body=@.overgate-runtime/b.md"
+p6_block "trap cd before body file" "trap 'cd ../evil' DEBUG; $P6_PR -F body=@.overgate-runtime/b.md"
+p6_block "second segment before body file" "true; $P6_PR -F body=@.overgate-runtime/b.md"
 # Block, как на main.
 p6_block "-X PATCH state" "$P6_PR -f state=closed"
 p6_block "-X PATCH base" "$P6_PR -f base=main"
