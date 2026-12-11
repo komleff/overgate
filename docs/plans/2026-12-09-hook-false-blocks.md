@@ -1,7 +1,7 @@
 ---
 title: "Ложные блокировки read-only команд в commit-гейте и repository-mutation guard"
 status: ready
-version: "0.12"
+version: "0.12.1"
 date: 2026-12-09
 tags: [overgate, hooks, guard, false-positive, critical]
 related:
@@ -229,6 +229,12 @@ ADR §3.41).**
 во **всех** написаниях — `-X M`, `-XM`, `--method M`, `--method=M`, без учёта регистра — и
 блокирует любой не-GET, кроме случая P6.1. Сейчас `--method PATCH … -f state=closed` и
 `--method DELETE repos/O/R/pulls/31` проходят на `main` и ветке — это закрывается.
+Признак «вида pulls» вычисляется по **нормализованному** endpoint (как
+`_is_graphql_endpoint`): percent-decode, нижний регистр, снятие схемы и хоста, схлопывание
+`//` (контроль: `gh api --method PATCH repos/O/R/pull%73/31 -f base=main` → block). P6.0
+применяется **после** существующих литеральных проверок (merge-regex, GraphQL, protected
+ref), чтобы их причины отказа не менялись (AC3). Вне P6.0 остаётся путь `issues/{n}`
+(`--method PATCH repos/O/R/issues/31 -f state=closed` закрывает PR) — пробел U2-u1zol, §7.
 
 *P6.1 — разрешение.* Guard пропускает PATCH только при всех условиях:
 - **прямой вызов** (P6-2): исполняемый файл сегмента после снятия префиксов — `gh`, и
@@ -245,7 +251,10 @@ ADR §3.41).**
   block;
 - **`body=@<путь>`** (только у `-F`/`--field`) — путь относительный, внутри
   `.overgate-runtime/`, без `..` и без абсолютного пути (как у trusted publisher,
-  `.claude/rules/large-payloads.md`); иначе block; `@-` (stdin) допускается;
+  `.claude/rules/large-payloads.md`); `realpath` файла — обычный файл внутри
+  `<корень репозитория>/.overgate-runtime/` (симлинк наружу → block); если в той же команде
+  есть `cd`/`pushd` — block; иначе block; `@-` (stdin) допускается. Гонка «подмена после
+  проверки» не закрывается: `gh` читает файл сам (известное ограничение);
 - нет `--input`, `-H`/`--header`, `-R`/`--repo`/`--hostname`, `--paginate`, `--slurp`, иных
   опций, кроме `--jq`/`-q` с литеральным значением.
 Иначе — прежний отказ. Классификатор не меняется. Область: PR в любом репозитории, к
@@ -435,7 +444,12 @@ Guard block, endpoint: `/repos/O/R/pulls/31`; `https://api.github.com/repos/O/R/
 Guard block, поля: `-f 'title[]=x'`; `-f 'body[a]=x'`; `-fstate=closed`; `--raw-field=state=closed`;
 `--field=base=main` (каждый с `gh api -X PATCH repos/O/R/pulls/31`).
 Guard block, путь тела: `-F body=@/etc/hostname`; `-F body=@../x`; `-F body=@.env`;
-`-F body=@.overgate-runtime/../.env` (каждый с `gh api -X PATCH repos/O/R/pulls/31`).
+`-F body=@.overgate-runtime/../.env` (каждый с `gh api -X PATCH repos/O/R/pulls/31`);
+симлинк `.overgate-runtime/s → ../.env` с `-F body=@.overgate-runtime/s`;
+`cd /tmp && gh api -X PATCH repos/O/R/pulls/31 -F body=@.overgate-runtime/b.md`.
+Guard block, нормализация (P6.0): `gh api --method PATCH repos/O/R/pull%73/31 -f base=main`.
+AC3 для P6.0: причина `gh api --method PUT pull merge` остаётся «pull-request merge mutation is
+operator-only» (литеральные проверки идут раньше P6.0).
 Guard block (как на `main`): `gh api -X PATCH repos/O/R/pulls/31 -f state=closed`;
 `… -f base=main`; `… -F maintainer_can_modify=false`; `… -f title=x -f state=closed`;
 `gh api -X PATCH repos/O/R/pulls/31 --input b.json`; `… -H 'X-HTTP-Method-Override: PUT' -f title=x`;

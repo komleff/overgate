@@ -700,14 +700,19 @@ GraphQL закрыт (`gh pr edit` → HTTP 403), а REST `gh api -X PATCH repos
    написаниях (`-X M`, `-XM`, `--method M`, `--method=M`, без учёта регистра) и блокирует
    любой не-GET, кроме п. 2. До этого решения длинное `--method` не проверялось (пробел
    U2-u1zol): `gh api --method PATCH repos/O/R/pulls/31 -f state=closed` и
-   `--method DELETE` проходили. Для прочих endpoint пробел U2-u1zol остаётся отдельной задачей.
+   `--method DELETE` проходили. Признак pulls вычисляется по нормализованному endpoint;
+   литеральные проверки merge/GraphQL/protected ref идут раньше и сохраняют свои причины.
+   Для прочих endpoint пробел U2-u1zol остаётся отдельной задачей — в том числе
+   `--method PATCH repos/O/R/issues/{n} -f state=closed`, который закрывает PR.
 2. *Разрешение.* PATCH пропускается только при прямом вызове `gh` (не через `xargs`,
    `parallel`, обёртки, alias), с точным текстом сегмента (`_raw_text_is_exact`), каждое
    указание метода — `PATCH`, endpoint литеральный `repos/<owner>/<repo>/pulls/<номер>` по
    строгой грамматике, поля только `title`/`body` с точным ключом, `body=@<путь>` — только
    относительный путь внутри `.overgate-runtime/` (или `@-`), без `--input`, `-H`,
    `-R`/`--repo`/`--hostname` и иных опций, кроме литерального `--jq`/`-q`.
-Merge, изменение `state`, `base`, `maintainer_can_modify`, ветки и refs не открываются.
+Для `body=@` проверяется `realpath` (обычный файл внутри `.overgate-runtime/`, `cd` в той же
+команде — блок). Merge, `base`, `maintainer_can_modify`, ветки и refs не открываются; `state`
+через `pulls/{n}` закрыт, через `issues/{n}` — остаток U2-u1zol.
 Правило действует для PR в любом репозитории, к которому у сессии есть доступ; меняются
 только заголовок и описание.
 
