@@ -1,7 +1,7 @@
 ---
 title: "Ложные блокировки read-only команд в commit-гейте и repository-mutation guard"
 status: ready
-version: "0.10.2"
+version: "0.11"
 date: 2026-12-09
 tags: [overgate, hooks, guard, false-positive, critical]
 related:
@@ -77,6 +77,10 @@ affected QA PASS, scoped re-review APPROVED. v0.10.2: P4 явно фиксиру
 оператору): затёртая `$((…))` как значение опции `gh` съедает опцию метода —
 `tmp:gh-arith-option-swallow`; `gh api -q $(echo) --method=DELETE …` —
 `tmp:gh-cmdsub-option-swallow`.
+v0.11 (решение оператора 2026-12-11): узкое разрешение guard на PATCH `title`/`body`
+литерального `repos/{o}/{r}/pulls/{n}` (P6, AC11, ADR §3.41) — чтобы агент мог внести блок
+`CONTRACT-BEGIN/END` в тело PR из облака. Pre-existing P0 `tmp:gh-arith-option-swallow` —
+отдельный PR после #31, до тега rc.4 (рекомендация PM).
 
 ## 1. Источник и gap
 
@@ -217,11 +221,24 @@ affected QA PASS, scoped re-review APPROVED. v0.10.2: P4 явно фиксиру
 простые шаги, вынести скрипт в файл и запустить его по пути; для коммита — явный
 `git commit`. Тексты прочих отказов guard не меняются (уменьшение scope, A5).
 
+**P6. Узкое разрешение PATCH заголовка/описания PR (v0.11, решение оператора 2026-12-11,
+ADR §3.41).** Guard пропускает `gh api` с методом PATCH (`-X PATCH`, `-XPATCH`,
+`--method PATCH`, `--method=PATCH`) только при всех условиях:
+- endpoint литеральный и ровно `repos/<owner>/<repo>/pulls/<число>` — без хвоста, query,
+  `{…}`, без схемы и хоста;
+- сегмент проходит `_raw_text_is_exact` (нет динамики, затёртых диапазонов, подстановок);
+- поля только `title`/`body` через `-f`/`-F`/`--raw-field`/`--field`, включая `--field=…`
+  и `body=@<литеральный путь>`; любое иное поле → block;
+- нет `--input`, `-H`/`--header`, `-R`/`--repo`/`--hostname`, `--paginate`, иных опций, кроме
+  `--jq`/`-q` с литеральным значением.
+Иначе — прежний отказ «gh api method is not GET». Классификатор не меняется.
+
 ## 3. Scope
 
 IN: `.claude/hooks/shell_grammar.py`, `.claude/hooks/commit_command_classifier.py`,
 `.claude/hooks/check-repository-mutation.py` (ветка P4, признак кавычек для слов
-`gh api`, текст отказа P4),
+`gh api`, текст отказа P4, P6 — PATCH `title`/`body` PR), `.agents/PIPELINE_ADR.md` §3.41 и
+строка `docs/architecture/ADR-INDEX.md` (P6),
 `.claude/hooks/check-tests-before-commit.sh` (P5); тесты
 `scripts/tests/commit-command-classifier.test.sh`,
 `scripts/tests/repository-mutation-guard.test.sh`, `scripts/tests/commit-gate.test.py`,
@@ -378,6 +395,21 @@ Windows зелёный на final HEAD.
   (P3c отложен — остаётся block);
   `gh api "repos/O/R/pulls/$n" -XPUT`; `n='1/merge -X PUT'; gh api repos/O/R/pulls/$n`;
   `gh api --method DELETE "repos/{owner}/{repo}/git/refs/heads/{branch}"`.
+
+**AC11 — P6 (v0.11).** Guard allow:
+`gh api -X PATCH repos/O/R/pulls/31 -F body=@.overgate-runtime/b.md`;
+`gh api --method PATCH repos/O/R/pulls/31 -f title=x -F body=@b.md`;
+`gh api --method=PATCH repos/O/R/pulls/31 --raw-field body=x --jq .html_url`;
+`gh api -XPATCH repos/O/R/pulls/31 --field=title=x`.
+Guard block (как на `main`): `gh api -X PATCH repos/O/R/pulls/31 -f state=closed`;
+`… -f base=main`; `… -F maintainer_can_modify=false`; `… -f title=x -f state=closed`;
+`gh api -X PATCH repos/O/R/pulls/31 --input b.json`; `… -H 'X-HTTP-Method-Override: PUT' -f title=x`;
+`gh api -X PATCH "repos/O/R/pulls/$n" -f title=x`; `gh api -X PATCH repos/O/R/pulls/31/merge -f title=x`;
+`gh api -X PATCH repos/O/R/issues/31 -f body=x`; `gh api -X PATCH repos/O/R/git/refs/heads/main -f sha=x`;
+`gh api -X PATCH repos/O/R/pulls/31 -F body=@$f`; `gh api -X PATCH repos/O/R/pulls/31 -R o/r -f title=x`;
+`gh api -X PATCH repos/O/R/pulls/$((31)) -f title=x`; `gh api -X PUT repos/O/R/pulls/31 -f title=x`;
+`gh api -X PATCH repos/O/R/pulls/31?x=1 -f title=x`; `gh api -X PATCH repos/{owner}/{repo}/pulls/31 -f title=x`;
+`gh pr merge 31`. Сквозной (AC10): allow-форма с литеральным путём проходит диспетчер целиком.
 
 Edge/error: ошибка токенизации → ambiguous (как сейчас). Invariant: ни один кейс AC3 не
 меняет класс.
