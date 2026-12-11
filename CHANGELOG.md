@@ -9,6 +9,31 @@
 (план `docs/plans/2026-12-09-hook-false-blocks.md`). Принцип «ambiguous → block»
 (ADR §3.30) сохраняется: сужение идёт доказательством, а не догадкой.
 
+### Security
+
+- Закрыт fail-open защиты репозитория (og-85w, og-2te; план
+  `docs/plans/2026-12-11-guard-dynamic-argv.md`): подстановка разрезала или сдвигала argv
+  `gh`/`git`, и merge PR, удаление `main` и push в `main` проходили все хуки
+  (`gh api -q $((1)) --method PUT "…/pulls/$n"`, `gh api …/heads/main $(echo) -X DELETE`,
+  `git push -o $((1)) origin HEAD:main`). Подстановки, арифметика и раскрытия параметров
+  теперь одно слово-маркер с видом и контекстом кавычек, а argv `gh api` обязан быть
+  доказуемо статическим; отказ — `dynamic gh api argument cannot prove safety`.
+- Закрыты обходы через переменную в argv `gh api` (`E=-XDELETE; gh api …/heads/main $E`,
+  `"$@"`, `$'…'`, brace и glob), через `eval` (в том числе `eval --`, `builtin eval`,
+  `command eval`, вложенный `eval`, собранная строка `eval "$cmd"`), через `bash -c "$cmd"`
+  и динамическое имя команды, через `xargs`/`parallel`, которые дописывают argv `gh api`.
+
+### Changed (allow → block)
+
+- `gh api` с неквотированной динамикой любого вида: `-q $((1)) -X GET …`, `--jq $F`,
+  `-q .head.sha $((0))`; с динамическим заголовком или ключом поля: `-H "$h"`,
+  `graphql -F "$k=$v"`. Квотированные формы (`--jq "$F"`, `-f q="… $(date)"`,
+  `-F owner="$O"`) и endpoint в двойных кавычках без метода остаются allow.
+- Динамика в аргументах `eval`: `eval "$(ssh-agent -s)"`, `eval "$(direnv export bash)"`.
+- Динамический payload оболочки: `bash -c "$cmd"`.
+- Динамическое имя команды: `$cmd`, `"$PY" x.py`, `"$t"` в цикле.
+- `gh api` под `xargs`/`parallel` — безусловно.
+
 ### Fixed
 
 - Чтение скрипта через `sed`/`awk` рядом с `;`, `&&` или `|` (например,
@@ -41,6 +66,9 @@
   динамическим endpoint; все прежние ожидания без изменений.
 - Шаги полного набора: `classifier-live-bash` — контроли против живого bash со стендовым
   git; `pre-bash-false-blocks` — сквозной путь через диспетчер `pre-bash.sh`.
+- Формы fail-open guard (AC1, AC6) — блок с проверкой причины, обязательные allow (AC2),
+  тела подстановок и смены ожиданий allow → block (AC3); F1, S1, G4 — ещё и через
+  `pre-bash.sh`.
 
 ### Известные ограничения
 

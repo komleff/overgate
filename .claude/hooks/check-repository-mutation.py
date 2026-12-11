@@ -126,6 +126,18 @@ _GH_API_DYNAMIC_HINT = (
     "endpoint с неквотированной переменной не доказан; "
     "заключи endpoint в двойные кавычки и не передавай метод/поля"
 )
+# Q4 (план P0, A5): отказ белого списка статического argv `gh api`.
+_GH_API_DYNAMIC_ARGUMENT = "dynamic gh api argument cannot prove safety"
+_GH_API_APPENDED_ARGV = (
+    _GH_API_DYNAMIC_ARGUMENT + ": xargs/parallel appends argv to gh api from its input"
+)
+# Признаки метода и полей ищутся по словам, а не по подстроке (A2): `--jq 'test("-f")'`
+# признаком не является. `-X GET` — тоже признак.
+_GH_API_METHOD_FIELD_WORDS = {"-X", "--method", "-f", "-F", "--field", "--raw-field", "--input"}
+_GH_API_METHOD_FIELD_PREFIXES = ("-X", "--method=", "-f", "-F", "--field=", "--raw-field=", "--input=")
+_GH_API_HEADER_WORDS = {"-H", "--header"}
+_GH_API_HEADER_PREFIXES = ("-H", "--header=")
+_GH_API_FIELD_OPTIONS = {"-f", "-F", "--field", "--raw-field"}
 _GIT_CONTEXT_ENV_NAMES = {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_NAMESPACE"}
 # Значения ниже Git исполняет сам (редактор, pager, ssh, credential helper,
 # fsmonitor, внешний diff), поэтому командная строка — носитель команды.
@@ -471,6 +483,15 @@ def _unwrap_env(
 def _push_refspecs(tail: Sequence[str]) -> List[str]:
     """Resolve push repository/options enough to identify every refspec fail-closed."""
 
+    positionals, explicit_repo = _push_positionals(tail)
+    # Without --repo, Git's first positional is the repository. With --repo,
+    # every positional is a refspec and none may be silently dropped.
+    return positionals if explicit_repo else positionals[1:]
+
+
+def _push_positionals(tail: Sequence[str]) -> tuple[List[str], bool]:
+    """Позиционные аргументы `git push` и признак явного `--repo`."""
+
     explicit_repo = False
     positionals: List[str] = []
     index = 0
@@ -517,9 +538,17 @@ def _push_refspecs(tail: Sequence[str]) -> List[str]:
         positionals.append(word)
         index += 1
 
-    # Without --repo, Git's first positional is the repository. With --repo,
-    # every positional is a refspec and none may be silently dropped.
-    return positionals if explicit_repo else positionals[1:]
+    return positionals, explicit_repo
+
+
+def _push_has_unquoted_command_substitution(tail: Sequence[str]) -> bool:
+    """Q2/R3: неквотированная подстановка команды даёт неизвестное число слов."""
+
+    return any(
+        kind == parser.DYNAMIC_COMMAND and not quoted
+        for word in tail
+        for _, _, kind, quoted in parser._dynamic_markers(word)
+    )
 
 
 def _git_invocation(
@@ -817,12 +846,18 @@ def _check_git_once(
         if "--delete" in lowered or "-d" in lowered:
             return "remote branch deletion is forbidden for AI agents"
         refspecs = _push_refspecs(tail)
+        # Q2/R3 (план P0): при неквотированной подстановке команды число слов
+        # неизвестно (`-o $(echo 1 origin) HEAD:main`), и первый литеральный
+        # позиционный аргумент remote не считается: проверяется каждый.
+        candidates = refspecs
+        if _push_has_unquoted_command_substitution(tail):
+            candidates = _push_positionals(tail)[0]
         # Empty-source refspec deletes a remote ref: `:branch` is equivalent
         # to `--delete branch`. This remains true when repository is supplied
         # through `--repo[=]` and the first positional is already a refspec.
-        if any(token.startswith(":") and len(token) > 1 for token in refspecs):
+        if any(token.startswith(":") and len(token) > 1 for token in candidates):
             return "remote branch deletion refspec is forbidden for AI agents"
-        for token in refspecs:
+        for token in candidates:
             if _is_protected_ref(token):
                 return f"direct update of protected branch via git push is forbidden: {token}"
         if not refspecs:
@@ -1287,9 +1322,179 @@ def _gh_method_is_mutating(args: Sequence[str]) -> bool:
     return False
 
 
+def _gh_static_literal(text: str, quotes: Sequence[str] | None) -> bool:
+    """Q4 (а): литерал — без `$` и обратной кавычки в тексте (даже вне маркера:
+    `env -S '…${E}…'` раскрывает сам env), без неквотированного glob и brace."""
+
+    return "$" not in text and "`" not in text and not _active_pattern(text, quotes)
+
+
+def _gh_static_value(text: str, quotes: Sequence[str] | None) -> bool:
+    """Q4 (а)/(в): значение известной опции — литерал или текст в одинарных кавычках."""
+
+    if parser._dynamic_markers(text):
+        return False
+    if quotes is None:
+        return _gh_static_literal(text, None)
+    literal_contexts = (parser.shell_grammar.QUOTE_SINGLE, parser.shell_grammar.QUOTE_ESCAPED)
+    if any(char in "$`" and quotes[index] not in literal_contexts for index, char in enumerate(text)):
+        return False
+    return not _active_pattern(text, quotes)
+
+
+def _without_markers(text: str) -> str:
+    return parser._DYNAMIC_MARKER.sub("", text)
+
+
+def _single_word_markers(markers: Sequence[tuple[int, int, str, bool]]) -> bool:
+    """Все маркеры в двойных кавычках и каждый даёт ровно одно слово argv."""
+
+    return all(
+        quoted and kind not in (parser.DYNAMIC_MULTI_WORD, parser.DYNAMIC_STRING)
+        for _, _, kind, quoted in markers
+    )
+
+
+def _gh_quoted_dynamic_value(text: str, quotes: Sequence[str] | None) -> bool:
+    """Q4 (б): значение целиком в двойных кавычках, с динамикой, ровно одно слово argv,
+    не начинается с `-`. `"$@"`, `"${a[@]}"`, `"$*"` сюда не относятся."""
+
+    markers = parser._dynamic_markers(text)
+    if not markers or not _single_word_markers(markers) or text.startswith("-"):
+        return False
+    if quotes is not None:
+        double = parser.shell_grammar.QUOTE_DOUBLE
+        return all(quote == double for quote in quotes)
+    # Без контекста кавычек одно слово доказывают квотированные маркеры и отсутствие
+    # прочей динамики в остальном тексте.
+    return _gh_static_literal(_without_markers(text), None)
+
+
+def _gh_dynamic_endpoint(text: str, quotes: Sequence[str] | None) -> bool:
+    """Q4 (г): endpoint по доказательству GET из P4 — динамика только в двойных
+    кавычках, первый символ литеральный и не `-` (метод/поля проверяет вызывающий)."""
+
+    markers = parser._dynamic_markers(text)
+    if not markers or markers[0][0] == 0 or text.startswith("-"):
+        return False
+    if not _single_word_markers(markers):
+        return False
+    rest = _without_markers(text)
+    if "$" in rest or "`" in rest:
+        return False
+    return not _active_pattern(text if quotes is not None else rest, quotes)
+
+
+def _gh_api_has_method_or_fields(tail: Sequence[str]) -> bool:
+    """Признак метода, полей, тела или заголовка в argv `gh api` (по словам, A2)."""
+
+    for word in tail:
+        option = _gh_api_option_name(word)
+        if option in _GH_API_METHOD_FIELD_WORDS or option in _GH_API_HEADER_WORDS:
+            return True
+        if option.startswith(_GH_API_METHOD_FIELD_PREFIXES + _GH_API_HEADER_PREFIXES):
+            return True
+    return False
+
+
+def _gh_api_dynamic_error(detail: str, *, endpoint_hint: bool = False) -> GuardError:
+    # Совет про кавычки endpoint уместен только для позиционного слова.
+    hint = f"; {_GH_API_DYNAMIC_HINT}" if endpoint_hint else ""
+    return GuardError(f"{_GH_API_DYNAMIC_ARGUMENT}: {detail}{hint}")
+
+
+def _gh_api_require_static_value(
+    option: str, value: str, quotes: Sequence[str] | None, shown: str
+) -> None:
+    """Значение опции `gh api`: вид (а), (б) или (в) по Q4, иначе отказ."""
+
+    if option in _GH_API_GET_VALUE_OPTIONS:
+        if _gh_static_value(value, quotes) or _gh_quoted_dynamic_value(value, quotes):
+            return
+    elif option in _GH_API_FIELD_OPTIONS:
+        # Ключ поля — литерал: `-F "$k=$v"` подменяет и ключ (`query=@…`).
+        key, separator, field_value = value.partition("=")
+        key_quotes = quotes[: len(key)] if quotes is not None else None
+        value_quotes = quotes[len(key) + 1 :] if quotes is not None else None
+        if _gh_static_literal(key, key_quotes) and (
+            not separator
+            or _gh_static_value(field_value, value_quotes)
+            or _gh_quoted_dynamic_value(field_value, value_quotes)
+        ):
+            return
+    elif _gh_static_literal(value, quotes):
+        return
+    if option in ("-X", "--method"):
+        raise _gh_api_dynamic_error(f"method value is dynamic — GET not proven: {shown}")
+    raise _gh_api_dynamic_error(f"option value {shown}")
+
+
+def _gh_api_require_static(tail: Sequence[str], shape: Sequence | None) -> None:
+    """Q4 (план P0): argv `gh api` доказуемо статический, иначе отказ.
+
+    Каждое слово — один из видов: (а) литерал; (б) значение `-q/--jq/-t/--template`
+    или часть после `=` у `-f/-F/--field/--raw-field`, целиком в двойных кавычках;
+    (в) такое значение литералом или в одинарных кавычках; (г) endpoint по P4 при
+    отсутствии метода, полей, `-H` и `--input`. Фильтр только запрещает: прежние
+    проверки (непрозрачное тело, P4, P6) идут после него без изменений.
+    """
+
+    method_or_fields = _gh_api_has_method_or_fields(tail)
+    endpoint_seen = False
+    positional_only = False
+    index = 0
+    while index < len(tail):
+        word = tail[index]
+        quotes = _word_quotes(shape, index, word)
+        shown = _display_word(word)
+        if not positional_only:
+            if word == "--":
+                positional_only = True
+                index += 1
+                continue
+            option = _gh_api_option_name(word)
+            if option in _GH_API_VALUE_OPTIONS:
+                if index + 1 < len(tail):
+                    value = tail[index + 1]
+                    _gh_api_require_static_value(
+                        option, value, _word_quotes(shape, index + 1, value),
+                        f"{word} {_display_word(value)}",
+                    )
+                index += 2
+                continue
+            if word.startswith("-"):
+                name, separator, value = word.partition("=")
+                name_quotes = quotes[: len(name)] if quotes is not None else None
+                if not _gh_static_literal(name, name_quotes):
+                    raise _gh_api_dynamic_error(f"option {shown}")
+                if separator:
+                    option = _gh_api_option_name(name)
+                    value_quotes = quotes[len(name) + 1 :] if quotes is not None else None
+                    if option in _GH_API_GET_VALUE_OPTIONS | _GH_API_FIELD_OPTIONS:
+                        _gh_api_require_static_value(option, value, value_quotes, shown)
+                    elif not _gh_static_literal(value, value_quotes):
+                        if option == "--method":
+                            raise _gh_api_dynamic_error(
+                                f"method value is dynamic — GET not proven: {shown}"
+                            )
+                        raise _gh_api_dynamic_error(f"option value {shown}")
+                index += 1
+                continue
+        if _gh_static_literal(word, quotes):
+            endpoint_seen = True
+            index += 1
+            continue
+        if not endpoint_seen and not method_or_fields and _gh_dynamic_endpoint(word, quotes):
+            endpoint_seen = True
+            index += 1
+            continue
+        raise _gh_api_dynamic_error(f"word {shown}", endpoint_hint=True)
+
+
 def _check_gh(
     args: Sequence[str], raw_words: Sequence | None = None, *,
     pr_patch_allowed: bool = False, cwd_stable: bool = False,
+    shape_words: Sequence | None = None,
 ) -> str | None:
     """Семантика gh. `raw_words` — сырые слова argv (P1), только для прямого вызова.
 
@@ -1329,6 +1534,12 @@ def _check_gh(
 
     if subcommand != "api":
         return None
+
+    # Q4 (план P0): белый список статического argv — до прежних проверок; он только
+    # запрещает и ничего не разрешает сам.
+    _gh_api_require_static(
+        tail, [shape_words[position] for position in positions] if shape_words is not None else None
+    )
 
     # P1: для слов прямого `gh api` динамика берётся по сырому тексту с учётом
     # кавычек; без сырых слов (обёртки, alias) — прежний признак по токену.
@@ -1451,6 +1662,13 @@ def _wrapper_nested_command(executable: str, args: Sequence[str]) -> List[str]:
 def _shell_inline_command(args: Sequence[str]) -> str | None:
     """Return shell -c payload without confusing long options containing 'c'."""
 
+    index = _shell_inline_command_index(args)
+    return args[index] if index is not None else None
+
+
+def _shell_inline_command_index(args: Sequence[str]) -> int | None:
+    """Индекс payload `-c` в argv оболочки (контекст кавычек payload нужен Q5)."""
+
     index = 0
     while index < len(args):
         word = args[index]
@@ -1471,7 +1689,7 @@ def _shell_inline_command(args: Sequence[str]) -> str | None:
         if word == "-c":
             if index + 1 >= len(args):
                 raise GuardError("shell -c missing command")
-            return args[index + 1]
+            return index + 1
         if word.startswith("-") and not word.startswith("--"):
             flags = set(word[1:])
             if not flags.issubset(parser._SHELL_SHORT_FLAG_CHARS | {"c"}):
@@ -1479,13 +1697,103 @@ def _shell_inline_command(args: Sequence[str]) -> str | None:
             if "c" in flags:
                 if index + 1 >= len(args):
                     raise GuardError("shell compact -c missing command")
-                return args[index + 1]
+                return index + 1
             index += 1
             continue
         if word.startswith("-"):
             raise GuardError(f"unknown shell option: {word}")
         return None
     return None
+
+
+def _shape_suffix(shape_words: Sequence | None, words: Sequence[str]) -> List | None:
+    """Сырые слова для `words` — хвоста сегмента после снятых префиксов и обёрток.
+
+    Обёртки (`env`, `command`, `xargs`, `builtin`) отдают вложенной команде хвост
+    своего argv, поэтому сырые слова сопоставляются по хвосту той же длины и тем же
+    значениям. Любое расхождение (`env -S` пересобирает argv) — None.
+    """
+
+    if shape_words is None or len(words) > len(shape_words):
+        return None
+    tail = list(shape_words)[len(shape_words) - len(words):]
+    return tail if [word.value for word in tail] == list(words) else None
+
+
+def _word_quotes(shape_words: Sequence | None, index: int, word: str) -> Sequence[str] | None:
+    """Контекст кавычек символов слова или None, если он неизвестен."""
+
+    if shape_words is None or index >= len(shape_words):
+        return None
+    quotes = shape_words[index].quotes
+    return quotes if len(quotes) == len(word) else None
+
+
+def _quote_at(quotes: Sequence[str] | None, index: int) -> str:
+    # Без сырых слов символ считается неквотированным: так строже.
+    return quotes[index] if quotes is not None else parser.shell_grammar.QUOTE_NONE
+
+
+def _active_pattern(text: str, quotes: Sequence[str] | None) -> bool:
+    """Неквотированный glob (`*`, `?`, `[`) или brace expansion с `,`/`..`.
+
+    `{owner}`/`{repo}` без `,` и `..` оболочка не раскрывает — это литерал.
+    """
+
+    unquoted = parser.shell_grammar.QUOTE_NONE
+    opened: List[int] = []
+    for index, char in enumerate(text):
+        if _quote_at(quotes, index) != unquoted:
+            continue
+        if char in "*?[":
+            return True
+        if char == "{":
+            opened.append(index)
+        elif char == "}" and opened:
+            start = opened.pop()
+            inner = "".join(
+                text[position] if _quote_at(quotes, position) == unquoted else "\0"
+                for position in range(start + 1, index)
+            )
+            if "," in inner or ".." in inner:
+                return True
+    return False
+
+
+def _static_code_word(word: str, quotes: Sequence[str] | None) -> bool:
+    """Q5: слово кода (`eval`, `sh -c`) без маркера, неквотированного glob и brace."""
+
+    return not parser._dynamic_markers(word) and not _active_pattern(word, quotes)
+
+
+def _display_word(word: str) -> str:
+    """Слово для текста отказа: маркер показывается видом исходной записи."""
+
+    names = {
+        parser.DYNAMIC_COMMAND: "$(…)", parser.DYNAMIC_PROCESS: "<(…)",
+        parser.DYNAMIC_ARITHMETIC: "$((…))", parser.DYNAMIC_PARAMETER: "$VAR",
+        parser.DYNAMIC_MULTI_WORD: "$@", parser.DYNAMIC_STRING: "$'…'",
+    }
+    return parser._DYNAMIC_MARKER.sub(
+        lambda match: ('"' + names[match.group(1)] + '"') if match.group(2) == "Q"
+        else names[match.group(1)],
+        word,
+    )
+
+
+def _gh_api_under_appending_carrier(words: Sequence[str]) -> bool:
+    """Y2: в argv носителя, дописывающего argv (`xargs`, `parallel`), есть `gh api`."""
+
+    for index, word in enumerate(words):
+        if _basename(word) != "gh":
+            continue
+        try:
+            subcommand, _ = _gh_subcommand(words[index + 1 :])
+        except GuardError:
+            return True
+        if subcommand is None or parser._is_dynamic(subcommand) or subcommand == "api":
+            return True
+    return False
 
 
 def _check_words(
@@ -1498,6 +1806,7 @@ def _check_words(
     alias_shell: bool = False,
     raw_words: Sequence | None = None,
     cwd_changes: bool = True,
+    shape_words: Sequence | None = None,
 ) -> str | None:
     leading_env = _leading_assignments(words)
     merged_git_env = dict(os.environ if git_env is None else git_env)
@@ -1513,6 +1822,8 @@ def _check_words(
     if raw_words is not None:
         raw_tail = list(raw_words)[len(raw_words) - len(words):] if len(words) <= len(raw_words) else []
         raw_words = raw_tail if [word.value for word in raw_tail] == list(words) else None
+    # Контекст кавычек (Q4/Q5) проходит и через обёртки — тем же сопоставлением по хвосту.
+    shape_words = _shape_suffix(shape_words, words)
     if not words:
         if alias_shell and leading_env:
             raise GuardError("stateful shell alias assignment cannot prove Git context")
@@ -1520,6 +1831,12 @@ def _check_words(
     if parser._is_dynamic(words[0]):
         if alias_shell:
             raise GuardError("dynamic shell alias executable cannot prove Git context")
+        # Q5: имя команды из подстановки или переменной (`$cmd`, `"$cmd"`, `${cmd}`)
+        # исполняет строку, собранную в рантайме, — доказать её нельзя.
+        if parser._dynamic_markers(words[0]):
+            raise GuardError(
+                f"dynamic executable name cannot prove safety: {_display_word(words[0])}"
+            )
         tail_text = " ".join(words[1:])
         tail_words = [word.lower() for word in parser._LITERAL_CODE_WORD.findall(tail_text)]
         if (
@@ -1542,6 +1859,7 @@ def _check_words(
             git_cwd=nested_cwd,
             depth=depth,
             alias_shell=alias_shell,
+            shape_words=shape_words,
         )
 
     if executable in _EXEC_WRAPPERS:
@@ -1555,11 +1873,66 @@ def _check_words(
             git_cwd=git_cwd,
             depth=depth,
             alias_shell=alias_shell,
+            shape_words=shape_words,
         )
 
+    # Q5: `builtin` снимается как обёртка, по образцу `command` (`builtin eval …`).
+    if executable == "builtin":
+        if alias_shell:
+            raise GuardError("stateful or opaque shell alias command cannot prove Git context")
+        nested = args[1:] if args[:1] == ["--"] else args
+        if not nested:
+            return None
+        reason = _check_words(
+            nested,
+            git_context_override=git_context_override,
+            git_env=merged_git_env,
+            git_cwd=git_cwd,
+            depth=depth,
+            alias_shell=alias_shell,
+            shape_words=shape_words,
+        )
+        # Прежний скан литералов носителя остаётся нижней границей: разбор только
+        # добавляет отказы.
+        if reason is None and _embedded_mutation_candidate(" ".join(args)):
+            return "opaque executable contains protected repository mutation"
+        return reason
+
+    # Q5: `eval` исполняет склейку своих аргументов через пробел, как bash. Литеральный
+    # код проверяется рекурсивно; любая динамика в аргументах — блок без условия на
+    # кандидата мутации: обфускация `g""h`, `${g}h` его обходит.
+    if executable == "eval":
+        if alias_shell:
+            raise GuardError("stateful or opaque shell alias command cannot prove Git context")
+        code_words = args[1:] if args[:1] == ["--"] else args
+        code_shape = _shape_suffix(shape_words, code_words)
+        for index, word in enumerate(code_words):
+            if not _static_code_word(word, _word_quotes(code_shape, index, word)):
+                raise GuardError(
+                    f"dynamic eval argument cannot prove safety: {_display_word(word)}"
+                )
+        code = " ".join(code_words)
+        if not code.strip():
+            return None
+        reason = _check_command(code, git_env=merged_git_env, git_cwd=git_cwd,
+                                git_context_override=git_context_override, depth=depth + 1,
+                                alias_shell=alias_shell)
+        # Прежний скан литералов носителя остаётся нижней границей: разбор только
+        # добавляет отказы.
+        if reason is None and _embedded_mutation_candidate(" ".join(args)):
+            return "opaque executable contains protected repository mutation"
+        return reason
+
     if executable in _SHELLS:
-        payload = _shell_inline_command(args)
-        if payload is not None:
+        payload_index = _shell_inline_command_index(args)
+        if payload_index is not None:
+            payload = args[payload_index]
+            # Q5: payload, собранный в рантайме (`bash -c "$cmd"`), доказать нельзя.
+            payload_shape = _shape_suffix(shape_words, args[payload_index:])
+            if not _static_code_word(payload, _word_quotes(payload_shape, 0, payload)):
+                raise GuardError(
+                    f"dynamic shell -c payload cannot prove safety: {_display_word(payload)}"
+                )
             return _check_command(payload, git_env=merged_git_env, git_cwd=git_cwd,
                                   git_context_override=git_context_override, depth=depth + 1, alias_shell=alias_shell)
         if alias_shell:
@@ -1572,7 +1945,8 @@ def _check_words(
             if nested_name in {"git", "gh"} | _SHELLS | _EXEC_WRAPPERS:
                 nested = list(args[i:])
                 reason = _check_words(nested, git_env=merged_git_env, git_cwd=git_cwd,
-                                      git_context_override=git_context_override, depth=depth, alias_shell=alias_shell)
+                                      git_context_override=git_context_override, depth=depth,
+                                      alias_shell=alias_shell, shape_words=shape_words)
                 if reason:
                     return reason
                 # stdin can supply the missing semantic subcommand/refspec.
@@ -1582,6 +1956,10 @@ def _check_words(
                     return "xargs dynamic gh subcommand cannot prove safety"
                 if nested_name == "git" and len(nested) == 2 and nested[1].lower() == "push":
                     return "xargs dynamic git push cannot prove refspec safety"
+                # Y2: xargs дописывает argv из stdin (`echo -XDELETE | xargs gh api …`),
+                # поэтому статический argv `gh api` не доказуем никакой проверкой слов.
+                if _gh_api_under_appending_carrier(nested):
+                    raise GuardError(_GH_API_APPENDED_ARGV)
                 return None
         if alias_shell:
             raise GuardError("opaque shell alias xargs cannot prove Git context")
@@ -1600,7 +1978,12 @@ def _check_words(
             args, raw_words[1:] if raw_words is not None else None,
             pr_patch_allowed=raw_words is not None and depth == 0 and not alias_shell,
             cwd_stable=not cwd_changes,
+            shape_words=shape_words[1:] if shape_words is not None else None,
         )
+
+    # Y2: `parallel` тоже дописывает argv (`::: -XDELETE`).
+    if executable == "parallel" and _gh_api_under_appending_carrier(args):
+        raise GuardError(_GH_API_APPENDED_ARGV)
 
     # Opaque executable may interpret its argv as code. Reuse the commit
     # classifier's single-source list of commands known to consume operands as
@@ -1615,7 +1998,29 @@ def _check_words(
     return None
 
 
-def _segments(command: str) -> Iterable[tuple[Sequence[str], Sequence | None]]:
+def _shape_segments(
+    source: str, token_segments: Sequence[Sequence[str]]
+) -> List[Sequence | None]:
+    """Сырые слова текста с маркерами (Q1) — посегментно, для правил Q4/Q5.
+
+    Нужен контекст кавычек каждого символа: активен ли glob/brace, целиком ли
+    значение в двойных кавычках. Сегмент, слова которого не совпали с токенами, —
+    None: вызывающий тогда считает все символы неквотированными (fail-closed).
+    """
+
+    raw = parser._raw_segments(source)
+    if raw is None or len(raw) != len(token_segments):
+        return [None] * len(token_segments)
+    result: List[Sequence | None] = []
+    for raw_segment, token_segment in zip(raw, token_segments):
+        aligned = [word.value for word in raw_segment.words] == list(token_segment)
+        result.append(raw_segment.words if aligned else None)
+    return result
+
+
+def _segments(
+    command: str,
+) -> Iterable[tuple[Sequence[str], Sequence | None, Sequence | None]]:
     command = parser._splice_line_continuations(command)
     arithmetic_blanked = parser._blank_ranges(command, parser._arithmetic_spans(command))
     heredocs, uncertain_heredoc = parser._heredoc_spans(arithmetic_blanked)
@@ -1634,24 +2039,26 @@ def _segments(command: str) -> Iterable[tuple[Sequence[str], Sequence | None]]:
     for payload in substitutions:
         yield from _segments(payload)
 
-    tokenize_source = parser._blank_ranges(shell_source, parser._arithmetic_spans(shell_source))
+    # Q1 (план P0): подстановки, затёртая прежде арифметика и раскрытия параметров —
+    # одно слово-маркер с видом и контекстом кавычек. Тела подстановок выше уже
+    # извлечены из `shell_source` до замены и проверены.
+    tokenize_source = parser._mark_dynamic(shell_source)
     tokens = parser._tokenize(tokenize_source)
     if tokens is None or uncertain_sub or uncertain_heredoc:
         if _MUTATION_WORDS.search(command):
             raise GuardError("ambiguous shell syntax contains protected-mutation candidate")
         return
     token_segments = list(parser._segments(tokens))
-    # P1/P4: сырые слова с признаком кавычек — только для текста без подстановок и
-    # затёртых диапазонов и при точном совпадении с токенами. Затёртая арифметика
-    # иначе сдвигает слова: значением `-q`/`--jq` становилась следующая опция метода
-    # (Code Review PR #31, B2). Без сырых слов — прежняя семантика по токенам.
-    raw = (
-        parser._aligned_raw_segments(tokenize_source, token_segments)
-        if parser._raw_text_is_exact(command, tokenize_source, substitutions, False)
-        else None
-    )
+    shape = _shape_segments(tokenize_source, token_segments)
+    # P1/P4 (Q3): сырые слова с признаком кавычек — только для текста без подстановок
+    # и затёртых диапазонов и при точном совпадении с токенами во всех сегментах.
+    # Маркер подстановки «доказанным GET» не становится: при любой подстановке или
+    # арифметике сырых слов нет, как и до маркеров (Code Review PR #31, B2).
+    exact_source = parser._blank_ranges(shell_source, parser._arithmetic_spans(shell_source))
+    exact = parser._raw_text_is_exact(command, exact_source, substitutions, False)
+    raw_available = exact and all(words is not None for words in shape)
     for index, segment in enumerate(token_segments):
-        yield segment, (raw[index].words if raw is not None else None)
+        yield segment, (shape[index] if raw_available else None), shape[index]
 
 
 def _check_command(
@@ -1679,13 +2086,13 @@ def _check_command(
     # увидеть, поэтому путь тела доказуем, только если вся команда — один сегмент
     # (Code Review PR #31 на 709cf43).
     cwd_changes = len(segments) != 1 or any(
-        _basename(word) in _CWD_CHANGING_COMMANDS for segment, _ in segments for word in segment
+        _basename(word) in _CWD_CHANGING_COMMANDS for segment, _, _ in segments for word in segment
     )
-    for segment, raw_words in segments:
+    for segment, raw_words, shape_words in segments:
         reason = _check_words(segment, git_env=git_env, git_cwd=git_cwd,
                               git_context_override=git_context_override, depth=depth,
                               alias_shell=alias_shell, raw_words=raw_words,
-                              cwd_changes=cwd_changes)
+                              cwd_changes=cwd_changes, shape_words=shape_words)
         if reason:
             return reason
     return None
