@@ -75,12 +75,15 @@ QA `ba0ec17` — FAIL (D1: динамическое значение глоба�
 affected QA PASS, scoped re-review APPROVED. v0.10.2: P4 явно фиксирует литеральные
 `-R`/`--repo`/`--hostname` (advisory QA). Pre-existing Critical (вне scope, эскалирован
 оператору): затёртая `$((…))` как значение опции `gh` съедает опцию метода —
-`tmp:gh-arith-option-swallow`; `gh api -q $(echo) --method=DELETE …` —
-`tmp:gh-cmdsub-option-swallow`.
+og-85w (заявка `tmp:gh-arith-option-swallow`); `gh api -q $(echo) --method=DELETE …` —
+og-2te (заявка `tmp:gh-cmdsub-option-swallow`); неявный POST на `pulls/N` — og-t2m.
 v0.11 (решение оператора 2026-12-11): узкое разрешение guard на PATCH `title`/`body`
 литерального `repos/{o}/{r}/pulls/{n}` (P6, AC11, ADR §3.41) — чтобы агент мог внести блок
-`CONTRACT-BEGIN/END` в тело PR из облака. Pre-existing P0 `tmp:gh-arith-option-swallow` —
+`CONTRACT-BEGIN/END` в тело PR из облака. Pre-existing P0 og-85w —
 отдельный PR после #31, до тега rc.4 (рекомендация PM).
+Landing 2026-12-11: заявки og-85w и og-2te применены оператором в Beads (снимок
+`beads-backup` `cda805d`) и убраны из `.bd-intents/ccr-a5d4aaca-oxralz.jsonl`; остальные
+заявки очереди остаются pending.
 
 ## 1. Источник и gap
 
