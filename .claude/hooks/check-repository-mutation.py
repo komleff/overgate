@@ -2148,7 +2148,9 @@ def _check_reading(
     words = [word for segment, _, _ in segments for word in segment]
     if (
         has_arithmetic
-        and any("IFS" in word for word in words)
+        # Признак ищется в исходном тексте участков (Q1): `${IFS:=0}` и `$((IFS=0))` —
+        # маркеры, в тексте которых `IFS` нет (Code Review 2ee240c, B3).
+        and any("IFS" in _unmark(word) for word in words)
         and any(_basename(word) in {"gh", "git"} for word in words)
     ):
         raise GuardError("IFS with arithmetic expansion cannot prove gh/git argv")

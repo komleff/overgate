@@ -461,6 +461,17 @@ expect_allow "og-85w AC3 IFS and arithmetic only in heredoc data" \
 expect_block "og-85w AC3 IFS export with git arithmetic" 'export IFS=1; git push -o $((11)) origin feature'
 expect_block "og-85w AC3 IFS after comment with apostrophe" \
   "$(printf '%s\n%s' "# it's a note" 'IFS=1; gh api repos/O/R/issues/$((n)) --jq .title')"
+# Code Review 2ee240c, B3: раскрытие, присваивающее IFS, — маркер Q1, и признак `IFS`
+# ищется в исходном тексте участка, а не в тексте маркера (на f61dc6a rc=2, на 2ee240c rc=0).
+OG85W_IFS="IFS with arithmetic expansion cannot prove gh/git argv"
+expect_block_reason "og-85w B3 \${IFS:=0} push" ': ${IFS:=0}; git push -o $((101)) HEAD:main' "$OG85W_IFS"
+expect_block_reason "og-85w B3 \${IFS=0} push" ': ${IFS=0}; git push -o $((101)) HEAD:main' "$OG85W_IFS"
+expect_block_reason "og-85w B3 assignment from \${IFS:=0}" 'x=${IFS:=0}; git push -o $((101)) HEAD:main' "$OG85W_IFS"
+expect_block_reason "og-85w B3 quoted \${IFS:=0}" 'echo "${IFS:=0}"; git push -o $((101)) HEAD:main' "$OG85W_IFS"
+expect_block_reason "og-85w B3 set -- \${IFS:=0}" 'set -- ${IFS:=0}; git push -o $((101)) HEAD:main' "$OG85W_IFS"
+expect_block_reason "og-85w B3 unset then \${IFS:=0}" 'v=I; unset "${v}FS"; : ${IFS:=0}; git push -o $((101)) HEAD:main' "$OG85W_IFS"
+# Смежная форма — присваивание IFS внутри арифметики (пробел и на f61dc6a).
+expect_block_reason "og-85w B3 \$((IFS=0)) push" ': $((IFS=0)); git push -o $((101)) HEAD:main' "$OG85W_IFS"
 # AC4: read-only формы с арифметикой — без ложного блока.
 expect_allow "og-85w AC4 literal GET with --jq" 'gh api repos/O/R/pulls/1 --jq .title'
 # Смена ожидания по плану P0 AC3 (Q4: неквотированная арифметика в argv gh api) — было
