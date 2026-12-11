@@ -1,5 +1,13 @@
 # Active Context
 
+## Slipstream v5.0.0-rc.4 — ложные блокировки read-only команд (CRITICAL, 2026-12-09)
+
+PR #31, ветка `ccr-a5d4aaca-oxralz`, план `docs/plans/2026-12-09-hook-false-blocks.md` v0.10
+(PLAN_READY; P3c отложен). Гейт коммита и guard перестают блокировать чтение через `sed`
+рядом с `;`/`|`, `rm x.sh` и `gh api` с endpoint в двойных кавычках; текст отказа называет
+следующее действие. Named risk — ослабление fail-closed guard. После merge — pre-release
+`v5.0.0-rc.4` (оператор). Остаток — og-24y и §7 плана.
+
 ## Slipstream v5.0.0-rc.3 — перенос исправления хука Bash (P0, 2026-11-27)
 
 Хуки `v5.0.0-rc.1`/`rc.2` совпадали с `v4.0.0` (тот же баг: таймаут быстрой проверки = блок

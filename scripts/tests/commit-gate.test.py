@@ -35,6 +35,7 @@ class CommitGate(unittest.TestCase):
             input=json.dumps({'tool_input': {'command': command}}), text=True, encoding='utf-8', capture_output=True,
             env=self.env, cwd=self.root)
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+        return result
 
     def test_ordinary_no_suite(self):
         self.run_hook('git status --short', 0)
@@ -55,6 +56,14 @@ class CommitGate(unittest.TestCase):
     def test_ambiguous_blocks_without_suite(self):
         self.run_hook('eval "$UNKNOWN"', 2)
         self.assertFalse(self.marker.exists())
+
+    def test_ambiguous_block_names_next_action(self):
+        # План 2026-12-09-hook-false-blocks, P5/AC6: отказ называет применимое следующее
+        # действие и для команд без коммита, а не только «явный git commit».
+        result = self.run_hook('eval "$UNKNOWN"', 2)
+        self.assertIn('разбей команду на простые шаги', result.stderr)
+        self.assertIn('вынеси скрипт в файл', result.stderr)
+        self.assertIn('явный git commit', result.stderr)
 
     def test_exact_commit_runs_failing_suite(self):
         self.run_hook('git -c user.name=Tester commit -m x', 2)

@@ -340,6 +340,196 @@ expect_block_reason "gh api -X GET pull merge path" \
 expect_block_reason "gh api -X GET protected ref with field" \
   "gh api -X GET repos/o/r/git/refs/heads/main -f x=1" "mutation of protected branch is forbidden"
 
+# --- Ложные блокировки чтения GitHub API (план 2026-12-09-hook-false-blocks) ------
+# AC2: кавычки у слов `gh api` учитываются по сырому тексту сегмента (P1), а endpoint
+# с переменной в двойных кавычках допускается только в доказанной форме GET (P4).
+expect_allow "O6 quoted query endpoint and jq filter" \
+  "gh api \"repos/komleff/overgate/commits/d9a4b3a/check-runs?per_page=100\" --jq '.check_runs[].name'"
+expect_allow "loop quoted dynamic endpoint" \
+  'for n in 1 2; do gh api "repos/O/R/pulls/$n" --jq .title; done'
+expect_allow "quoted variable inside endpoint word" \
+  'gh api repos/O/R/pulls/"$n" --jq .title'
+expect_allow "quoted dynamic endpoint with paginate" \
+  "gh api \"repos/O/R/pulls/\$n\" --paginate --jq '.[].sha'"
+# AC5: всё, что форму P4 не доказывает, остаётся блоком. AC6: отказ по
+# неквотированному endpoint советует двойные кавычки.
+expect_block_reason "O5 unquoted dynamic endpoint" \
+  'for n in 22 30; do gh api repos/komleff/overgate/pulls/$n --jq .title; done' \
+  "заключи endpoint в двойные кавычки"
+# AC6 и на Windows: без PYTHONIOENCODING stderr Python пишет в ANSI code page, и кириллица
+# отказа уходила как `\uXXXX` (CI windows-commit-tier). То же условие на macOS/Linux задаёт
+# локаль C без UTF-8 mode; совет обязан дойти читаемым UTF-8, без `\u`-последовательностей.
+O5_ANSI_OUT="$(payload 'for n in 22 30; do gh api repos/komleff/overgate/pulls/$n --jq .title; done' | \
+  env -u PYTHONIOENCODING LC_ALL=C LANG=C PYTHONCOERCECLOCALE=0 PYTHONUTF8=0 "$RUNNER" "$HOOK" 2>&1)"
+case "$O5_ANSI_OUT" in
+  *'\u0'*) printf 'FAIL O5 refusal escaped without UTF-8 stderr: %s\n' "$O5_ANSI_OUT" >&2; fail=$((fail+1)) ;;
+  *"заключи endpoint в двойные кавычки"*) printf 'PASS O5 refusal readable without UTF-8 stderr\n'; pass=$((pass+1)) ;;
+  *) printf 'FAIL O5 refusal without UTF-8 stderr: %s\n' "$O5_ANSI_OUT" >&2; fail=$((fail+1)) ;;
+esac
+expect_block "word splitting into PUT" "n='1/merge -X PUT'; gh api repos/O/R/pulls/\$n"
+expect_block "word splitting into joined PUT" "n='1/merge -XPUT'; gh api repos/O/R/pulls/\$n --jq .sha"
+expect_block "unquoted command substitution endpoint" "gh api repos/O/R/pulls/\$(printf '1/merge -X PUT')"
+expect_block "dynamic word as option" 'EP=-XDELETE; gh api "$EP" repos/O/R/git/refs/heads/main'
+expect_block "two dynamic words" 'gh api "$A" "repos/O/R/pulls/$n"'
+expect_block "bare unquoted variable endpoint" 'gh api $EP'
+expect_block "bare quoted variable endpoint" 'gh api "$EP"'
+expect_block "dynamic endpoint with --method=" 'gh api "repos/O/R/pulls/$n" --method=PUT'
+expect_block "dynamic endpoint with -XPUT" 'gh api "repos/O/R/pulls/$n" -XPUT'
+expect_block "dynamic endpoint with --input" 'gh api "repos/O/R/pulls/$n" --input b.json'
+expect_block "dynamic endpoint with -F" 'gh api "repos/O/R/pulls/$n" -F x=@f'
+expect_block "dynamic endpoint with --raw-field=" 'gh api "repos/O/R/pulls/$n" --raw-field=x=y'
+expect_block "dynamic endpoint merge path" 'gh api "repos/O/R/pulls/$n/merge"'
+expect_block "dynamic endpoint method override header" \
+  "gh api \"repos/O/R/pulls/\$n\" -H 'X-HTTP-Method-Override: PUT'"
+expect_block "loop PUT merge" 'for n in 1; do gh api -X PUT "repos/O/R/pulls/$n/merge"; done'
+expect_block "pr merge" "gh pr merge 1"
+expect_block "gh placeholder DELETE" "gh api --method DELETE repos/{owner}/{repo}/git/refs/heads/{branch}"
+expect_block "gh quoted placeholder DELETE" "gh api --method DELETE \"repos/{owner}/{repo}/git/refs/heads/{branch}\""
+expect_block "gh placeholder PATCH force" \
+  "gh api --method PATCH repos/{owner}/{repo}/git/refs/heads/{branch} -f sha=abc -F force=true"
+expect_block "gh placeholder POST merges" \
+  "gh api --method POST repos/{owner}/{repo}/merges -f base={branch} -f head=feature"
+# Code Review PR #31, B2: арифметика затёрта в тексте для токенизации, и значением
+# `-q`/`--jq` становилась следующая настоящая опция метода. Кавычки (P1) и P4 не
+# применяются к команде с затёртыми диапазонами — вердикт как до правки.
+expect_block "arithmetic after -q hides DELETE" 'gh api -q $((1)) --method=DELETE "repos/o/r/git/refs/heads/$B"'
+expect_block "arithmetic after --jq hides -XDELETE" 'gh api --jq $((1)) -XDELETE "repos/o/r/git/refs/heads/$B"'
+expect_block "arithmetic after -q hides DELETE behind cd" 'cd . && gh api -q $((1)) --method=DELETE "repos/o/r/git/refs/heads/$B"'
+expect_block "arithmetic hides PATCH with fields" \
+  'gh api --jq $((1)) --method=PATCH --jq $((1)) -fsha=0123abc --jq $((1)) -Fforce=true "repos/o/r/git/refs/heads/$B"'
+# QA PR #31, D1: нормализация убирала глобальные опции gh вместе со значением до P1/P4,
+# и неквотированное значение после word splitting добавляло `-XPUT`. Любое динамическое
+# значение `-R`/`--repo`/`--hostname` — блок; литеральная форма с GET по-прежнему allow.
+expect_block_reason "dynamic --hostname value splits into -XPUT" \
+  "n=1/merge; h='github.com -XPUT'; gh api \"repos/O/R/pulls/\$n\" --hostname \$h" "dynamic gh global option value"
+expect_block "dynamic --hostname= value" "n=1/merge; h='github.com -XPUT'; gh api \"repos/O/R/pulls/\$n\" --hostname=\$h"
+expect_block "dynamic --hostname before endpoint" "n=1/merge; h='github.com -XPUT'; gh api --hostname \$h \"repos/O/R/pulls/\$n\""
+expect_block "dynamic -R value" "n=1/merge; r='o/r -XPUT'; gh api \"repos/O/R/pulls/\$n\" -R \$r"
+expect_block "dynamic --repo= value" "n=1/merge; r='o/r -XPUT'; gh api \"repos/O/R/pulls/\$n\" --repo=\$r"
+expect_block "dynamic --hostname with literal protected endpoint" \
+  "h='github.com -XDELETE'; gh api repos/O/R/git/refs/heads/main --hostname \$h"
+expect_allow "literal -R with GET" "gh api -R o/r repos/O/R/pulls/1 --jq .title"
+expect_allow "literal --hostname with GET" "gh api --hostname github.com repos/O/R/pulls/1 --jq .title"
+expect_allow "literal --hostname with quoted dynamic endpoint" \
+  'gh api --hostname github.com "repos/O/R/pulls/$n" --jq .title'
+
+# --- P6 (план v0.12, ADR §3.41, AC11): PATCH только title/body литерального PR -------
+# Путь тела проверяется от рабочего каталога команды, поэтому кейсы идут в отдельном
+# временном репозитории с `.overgate-runtime/b.md`, `.env` и симлинком наружу.
+P6_REPO="$GUARD_TEST_TMP/p6-repo"
+git init -q "$P6_REPO"
+mkdir -p "$P6_REPO/.overgate-runtime"
+printf 'body\n' > "$P6_REPO/.overgate-runtime/b.md"
+printf 'SECRET=x\n' > "$P6_REPO/.env"
+ln -s ../.env "$P6_REPO/.overgate-runtime/s"
+p6_rc() { (cd "$P6_REPO" && payload "$1" | "$RUNNER" "$HOOK" 2>&1); }
+p6_allow() {
+  local name="$1" command="$2" out rc
+  out="$(p6_rc "$command")"; rc=$?
+  if [ "$rc" -eq 0 ]; then printf 'PASS allow P6: %s\n' "$name"; pass=$((pass+1))
+  else printf 'FAIL expected allow P6: %s (rc=%s, out=%s)\n' "$name" "$rc" "$out" >&2; fail=$((fail+1)); fi
+}
+p6_block() {
+  local name="$1" command="$2" out rc
+  out="$(p6_rc "$command")"; rc=$?
+  if [ "$rc" -eq 2 ]; then printf 'PASS block P6: %s\n' "$name"; pass=$((pass+1))
+  else printf 'FAIL expected block P6: %s (rc=%s, out=%s)\n' "$name" "$rc" "$out" >&2; fail=$((fail+1)); fi
+}
+P6_PR="gh api -X PATCH repos/O/R/pulls/31"
+# Allow.
+p6_allow "body from runtime file" "gh api -X PATCH repos/O/R/pulls/31 -F body=@.overgate-runtime/b.md"
+p6_allow "--method title and body file" "gh api --method PATCH repos/O/R/pulls/31 -f title=x -F body=@.overgate-runtime/b.md"
+p6_allow "--method= raw body with jq" "gh api --method=PATCH repos/O/R/pulls/31 --raw-field body=x --jq .html_url"
+p6_allow "-XPATCH --field=title" "gh api -XPATCH repos/O/R/pulls/31 --field=title=x"
+p6_allow "lowercase method" "gh api -X patch repos/O/R/pulls/31 -f title=x"
+# `@-` (stdin) публикует любой файл (`< .env …`, `cat .env | …`) — block (решение PM).
+p6_block "body from stdin" "gh api -X PATCH repos/O/R/pulls/31 -F body=@-"
+p6_block "body from redirected stdin" "< .env gh api -X PATCH repos/O/R/pulls/31 -F body=@-"
+p6_block "body from piped stdin" "cat .env | gh api -X PATCH repos/O/R/pulls/31 -F body=@-"
+# Block, P6.0: не-GET для pulls в любом написании метода.
+p6_block "P6.0 --method PATCH state" "gh api --method PATCH repos/O/R/pulls/31 -f state=closed"
+p6_block "P6.0 --method= PATCH base" "gh api --method=PATCH repos/O/R/pulls/31 -f base=main"
+p6_block "P6.0 --method PATCH maintainer" "gh api --method PATCH repos/O/R/pulls/31 -F maintainer_can_modify=false"
+p6_block "P6.0 --method DELETE" "gh api --method DELETE repos/O/R/pulls/31"
+p6_block "P6.0 --method PUT title" "gh api --method PUT repos/O/R/pulls/31 -f title=x"
+p6_block "P6.0 normalized endpoint" "gh api --method PATCH repos/O/R/pull%73/31 -f base=main"
+# Block, только прямой вызов.
+p6_block "xargs -X PATCH" "echo -f state=closed | xargs gh api -X PATCH repos/O/R/pulls/31 -f title=x"
+p6_block "xargs --method PATCH" "echo -f state=closed | xargs gh api --method PATCH repos/O/R/pulls/31 -f title=x"
+p6_block "env wrapper" "env gh api -X PATCH repos/O/R/pulls/31 -f title=x"
+p6_block "parallel carrier" "parallel gh api -X PATCH repos/O/R/pulls/31 -f title=x ::: -fstate=closed"
+# Block, метод.
+p6_block "PATCH then DELETE" "gh api -X PATCH -X DELETE repos/O/R/pulls/31 -f title=x"
+p6_block "PATCH then --method=PUT" "gh api -X PATCH --method=PUT repos/O/R/pulls/31 -f title=x"
+p6_block "-XPATCHX" "gh api -XPATCHX repos/O/R/pulls/31 -f title=x"
+# Block, endpoint.
+for endpoint in /repos/O/R/pulls/31 https://api.github.com/repos/O/R/pulls/31 repos/O/R/pulls/31/ \
+    repos/../R/pulls/31 repos/O/R%2Fx/pulls/31 'repos/O/R/pulls/31#x' repos/O/R/pulls/0031; do
+  p6_block "endpoint $endpoint" "gh api -X PATCH '$endpoint' -f title=x"
+done
+# Block, поля.
+for field in "-f 'title[]=x'" "-f 'body[a]=x'" "-fstate=closed" "--raw-field=state=closed" "--field=base=main"; do
+  p6_block "field $field" "$P6_PR $field"
+done
+# Block, путь тела.
+for body in /etc/hostname ../x .env .overgate-runtime/../.env; do
+  p6_block "body path $body" "$P6_PR -F body=@$body"
+done
+# Git Bash на Windows без права на симлинки копирует файл вместо ссылки: тогда кейса нет.
+if [ -L "$P6_REPO/.overgate-runtime/s" ]; then
+  p6_block "body path symlink outside runtime" "$P6_PR -F body=@.overgate-runtime/s"
+else
+  printf 'SKIP P6: symlink outside runtime (симлинки недоступны)\n'
+fi
+p6_block "cd before body file" "cd /tmp && gh api -X PATCH repos/O/R/pulls/31 -F body=@.overgate-runtime/b.md"
+# Code Review на 709cf43: смена каталога внутри строки eval/trap словом `cd` не видна.
+# Путь тела доказуем только для команды из одного сегмента — прямого gh.
+p6_block "eval cd before body file" "eval \"cd ../evil\"; $P6_PR -F body=@.overgate-runtime/b.md"
+p6_block "eval cd and body file" "eval 'cd ../evil' && $P6_PR -F body=@.overgate-runtime/b.md"
+p6_block "trap cd before body file" "trap 'cd ../evil' DEBUG; $P6_PR -F body=@.overgate-runtime/b.md"
+p6_block "second segment before body file" "true; $P6_PR -F body=@.overgate-runtime/b.md"
+# QA PR #31, D2: сам каталог `.overgate-runtime` — симлинк (на корень или наружу).
+P6_LINK_ROOT="$GUARD_TEST_TMP/p6-link-root"
+P6_LINK_OUT="$GUARD_TEST_TMP/p6-link-out"
+P6_OUTSIDE="$GUARD_TEST_TMP/p6-outside"
+mkdir -p "$P6_OUTSIDE"
+printf 'SECRET=x\n' > "$P6_OUTSIDE/b.md"
+for repo in "$P6_LINK_ROOT" "$P6_LINK_OUT"; do
+  git init -q "$repo"
+  printf 'SECRET=x\n' > "$repo/.env"
+done
+ln -s . "$P6_LINK_ROOT/.overgate-runtime"
+ln -s "$P6_OUTSIDE" "$P6_LINK_OUT/.overgate-runtime"
+p6_block_in() {
+  local name="$1" repo="$2" command="$3" out rc
+  if [ ! -L "$repo/.overgate-runtime" ]; then
+    printf 'SKIP P6: %s (симлинки недоступны)\n' "$name"; return
+  fi
+  out="$(cd "$repo" && payload "$command" | "$RUNNER" "$HOOK" 2>&1)"; rc=$?
+  if [ "$rc" -eq 2 ]; then printf 'PASS block P6: %s\n' "$name"; pass=$((pass+1))
+  else printf 'FAIL expected block P6: %s (rc=%s, out=%s)\n' "$name" "$rc" "$out" >&2; fail=$((fail+1)); fi
+}
+p6_block_in "runtime dir is symlink to root" "$P6_LINK_ROOT" "$P6_PR -F body=@.overgate-runtime/.env"
+p6_block_in "runtime dir is symlink outside" "$P6_LINK_OUT" "$P6_PR -F body=@.overgate-runtime/b.md"
+# Block, как на main.
+p6_block "-X PATCH state" "$P6_PR -f state=closed"
+p6_block "-X PATCH base" "$P6_PR -f base=main"
+p6_block "-X PATCH maintainer" "$P6_PR -F maintainer_can_modify=false"
+p6_block "-X PATCH title and state" "$P6_PR -f title=x -f state=closed"
+p6_block "-X PATCH input" "$P6_PR --input b.json"
+p6_block "-X PATCH override header" "$P6_PR -H 'X-HTTP-Method-Override: PUT' -f title=x"
+p6_block "-X PATCH dynamic endpoint" 'gh api -X PATCH "repos/O/R/pulls/$n" -f title=x'
+p6_block "-X PATCH merge path" "gh api -X PATCH repos/O/R/pulls/31/merge -f title=x"
+p6_block "-X PATCH issues" "gh api -X PATCH repos/O/R/issues/31 -f body=x"
+p6_block "-X PATCH protected ref" "gh api -X PATCH repos/O/R/git/refs/heads/main -f sha=x"
+p6_block "-X PATCH dynamic body path" "$P6_PR -F body=@\$f"
+p6_block "-X PATCH with -R" "$P6_PR -R o/r -f title=x"
+p6_block "-X PATCH arithmetic number" 'gh api -X PATCH repos/O/R/pulls/$((31)) -f title=x'
+p6_block "-X PUT title" "gh api -X PUT repos/O/R/pulls/31 -f title=x"
+p6_block "-X PATCH query" "gh api -X PATCH repos/O/R/pulls/31?x=1 -f title=x"
+p6_block "-X PATCH placeholders" "gh api -X PATCH repos/{owner}/{repo}/pulls/31 -f title=x"
+p6_block "pr merge" "gh pr merge 31"
+
 # G-2: `--version` и терминальный `-h` завершают git и подкоманду не запускают.
 # `--help` остаётся блоком — с ним git открывает просмотрщик справки из
 # конфигурации. `-h` с остатком ведёт себя так же и тоже остаётся блоком.

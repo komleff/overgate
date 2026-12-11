@@ -1,0 +1,87 @@
+# Отрицательные контроли классификатора commit-команд (план 2026-12-09-hook-false-blocks, AC4).
+# Формат строки: <ожидание><TAB><команда>. Ожидание `not-ordinary` — любой класс, кроме
+# ordinary; `commit` — ровно commit. Строки взяты из плана буквально.
+# Читают файл два теста: табличный commit-command-classifier.test.sh (вердикт) и
+# дифференциальный commit-classifier-live-bash.test.py (AC7: живой bash со stub git —
+# если bash исполнил commit, вердикт обязан быть не ordinary).
+# Скобки и glob.
+not-ordinary	nice {git,commit} -m x
+not-ordinary	nice {gi,xx}t commit
+not-ordinary	nice {"git","commit"} -m x
+not-ordinary	nice {'git','commit'} -m x
+not-ordinary	nice {"gi"t,commit} -m x
+not-ordinary	nice {g..g}it commit
+not-ordinary	nice ?it commit
+# Динамика.
+not-ordinary	nice "$A" "$B"
+not-ordinary	nice "$G" commit
+not-ordinary	nice `echo git` commit
+not-ordinary	nice $'\x67it' commit
+not-ordinary	nice $"git" commit
+not-ordinary	curl -w "%{a}" "$(git commit -m x)"
+not-ordinary	awk "{print \\$1}" README.md
+not-ordinary	nice "git commit
+# Плейсхолдеры (скобки остаются динамикой — контроли защищают от будущего сужения).
+not-ordinary	find /usr/bin -inum 1234 -exec {} commit -m x \;
+not-ordinary	find /usr/bin -name 'gi?' -exec '{}' commit -m x \;
+not-ordinary	find /usr/bin -name gi\? -execdir {} commit -m x +
+not-ordinary	cd /usr/bin && find . -name 'gi?' -exec /usr/bin/{} commit -m x \;
+not-ordinary	ls /usr/bin | grep -x gi. | parallel {} commit -m x
+not-ordinary	parallel {1} commit -m x ::: /usr/bin/gi?
+not-ordinary	fd -x {} commit -m x
+not-ordinary	cd / && find /usr/bin -inum 1234 -exec .{} commit -m x \;
+not-ordinary	find /usr/bin -inum 1234 -exec /tmp/..{} commit -m x \;
+not-ordinary	find /usr/bin -name gi -exec {}t commit -m x \;
+not-ordinary	find /usr/bin -name gi -exec '{}'"t" commit -m x \;
+not-ordinary	parallel {.}t commit -m x ::: gi.x
+not-ordinary	parallel --plus {%.x} commit -m x ::: git.x
+not-ordinary	parallel --plus {#x} commit -m x ::: xgit
+not-ordinary	parallel --plus '{/q/t}' commit -m x ::: giq
+not-ordinary	parallel --plus {/..}t commit -m x ::: /d/gi.a.b
+# Строки подстановки (на main ambiguous из-за скобок/glob).
+not-ordinary	parallel -I {x} {x} commit -m x ::: /usr/bin/gi?
+not-ordinary	parallel --replace={x} {x} commit -m x ::: /usr/bin/gi?
+not-ordinary	parallel --rpl '{g} s/q/t/' {g} commit -m x ::: giq
+not-ordinary	parallel -I '[x]' '[x]' commit -m x ::: /usr/bin/gi?
+not-ordinary	xargs -I {x} {x} commit -m x
+# Вложенные уровни.
+not-ordinary	env -S '${G} commit -m x'
+not-ordinary	env -S '"${G}" commit -m x'
+not-ordinary	parallel '$G commit' ::: -m
+not-ordinary	watch 'g?t commit -m x'
+# Узкое P3 (защита): запуск скрипта, записи и исполнение у sed, точное имя rm, лаунчер.
+not-ordinary	./scripts/x.sh
+not-ordinary	scripts/x.sh --flag
+not-ordinary	nice ./x.sh commit
+not-ordinary	./b.sh -c "$C"
+not-ordinary	echo a; sed -i 1d x.sh
+not-ordinary	echo a; sed -n 1p x.sh > out
+not-ordinary	echo a; sed -n 1w out x.sh
+not-ordinary	echo a; sed -n "1,5p" a.sh
+not-ordinary	echo a; sed -e 'e gh pr merge 1' file.sh
+not-ordinary	sed -n '1,5p' a.sh && sed -n 's/a/b/e' b.sh
+commit	rm $(git commit -m x)
+commit	rm -f x; git commit -m x
+not-ordinary	.claude/tools/run-python.sh -c 'import os; os.system("git commit -m x")'
+not-ordinary	.claude/tools/run-python.sh -I x.py git commit -m x
+not-ordinary	./rm b.sh
+not-ordinary	/tmp/x/run-python.sh -c "$C"
+not-ordinary	sed -n '1p;5p' x.sh; nice "$G" commit
+# Скрипты и носители.
+not-ordinary	./x.sh -c 'git commit -m x'
+not-ordinary	./x.sh git commit -m x
+not-ordinary	sed -n 1p x.sh | sh
+not-ordinary	sed -n 1p x.sh | xargs git
+commit	bash -c 'git commit -m x'
+commit	x.sh $(git commit -m x)
+not-ordinary	$S.sh commit
+commit	sed -n '1p;5p' x.sh && git commit -m x
+commit	sed -n 1p x.sh & git commit -m x
+not-ordinary	echo a; sed -n 'e git commit' f
+not-ordinary	echo a; awk 'BEGIN{system("git commit")}'
+# Арифметика, склеенная со словом программы (Code Review PR #31, B1): результат `$((…))`
+# становится частью программы sed/awk, хотя в тексте для токенизации арифметика затёрта.
+not-ordinary	cd . && sed -n '2q'$((0))';1e git commit -m x' data.txt
+not-ordinary	sed -n '2q'"$((0))"';1e git commit -m x' data.txt
+not-ordinary	sed -n '2q'$((0))';1e git commit -m x' data.txt
+not-ordinary	true; awk '{print} '$((1))'{system("git commit -m x")}' data.txt

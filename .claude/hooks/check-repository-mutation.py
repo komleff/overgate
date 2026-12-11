@@ -27,10 +27,12 @@ sys.path[:] = [
 try:
     import importlib.util
     import json
+    import posixpath
+    import stat
     import re
     import subprocess
     from typing import Iterable, List, Sequence
-    from urllib.parse import urlsplit
+    from urllib.parse import unquote, urlsplit
 except Exception as exc:
     print(
         f"BLOCKED fail-secure: repository mutation guard import failed: {exc}",
@@ -106,6 +108,24 @@ _GH_API_VALUE_OPTIONS = {
 # получает: сегодня оно не-GET пропускает, и закрытие этого пробела — U2-u1zol.
 _GH_API_PROVEN_GET_OPTIONS = {"-X"}
 _GH_API_FLAG_OPTIONS = {"--paginate", "--slurp", "--silent", "--verbose", "--include"}
+# P4 (план 2026-12-09-hook-false-blocks): опции, допустимые рядом с динамическим
+# endpoint. Только вывод: ни метода, ни полей, ни тела, ни заголовков. Сверка точная.
+_GH_API_GET_VALUE_OPTIONS = {"--jq", "-q", "--template", "-t"}
+_GH_API_GET_VALUE_PREFIXES = ("--jq=", "--template=")
+_GH_API_GET_FLAG_OPTIONS = {"--paginate", "--slurp", "--silent", "--include", "-i", "--verbose"}
+# P6 (план v0.12, ADR §3.41): PATCH заголовка/описания PR. Ключи полей и точный endpoint.
+_GH_PR_PATCH_FIELDS = {"title", "body"}
+_GH_PR_PATCH_ENDPOINT = re.compile(r"repos/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)/pulls/[1-9][0-9]*")
+_GH_PR_PATCH_RUNTIME = ".overgate-runtime"
+_GH_PR_NON_GET_REASON = (
+    "метод не GET для pull request: guard пропускает только PATCH полей title/body "
+    "литерального repos/<owner>/<repo>/pulls/<номер> прямым вызовом gh (ADR §3.41)"
+)
+_CWD_CHANGING_COMMANDS = {"cd", "pushd", "popd"}
+_GH_API_DYNAMIC_HINT = (
+    "endpoint с неквотированной переменной не доказан; "
+    "заключи endpoint в двойные кавычки и не передавай метод/поля"
+)
 _GIT_CONTEXT_ENV_NAMES = {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_NAMESPACE"}
 # Значения ниже Git исполняет сам (редактор, pager, ssh, credential helper,
 # fsmonitor, внешний diff), поэтому командная строка — носитель команды.
@@ -825,21 +845,40 @@ def _gh_subcommand(args: Sequence[str]) -> tuple[str | None, List[str]]:
     options still fail closed instead of silently hiding the real subcommand.
     """
 
+    subcommand, positions = _gh_subcommand_positions(args)
+    return subcommand, [args[position] for position in positions]
+
+
+def _gh_subcommand_positions(args: Sequence[str]) -> tuple[str | None, List[int]]:
+    """Та же нормализация, что `_gh_subcommand`, но хвост — индексами в `args`.
+
+    Индексы нужны, чтобы сопоставить слову хвоста его сырое слово с признаком
+    кавычек (P1): нормализация выбрасывает опции из середины argv.
+    """
+
     value_options = {"-R", "--repo", "--hostname"}
-    normalized: List[str] = []
+    normalized: List[int] = []
     index = 0
 
     while index < len(args):
         token = args[index]
+        # Нормализация выбрасывает опцию вместе со значением, поэтому динамическое
+        # значение больше нигде не проверяется, а после word splitting оно добавляет
+        # argv (`h='github.com -XPUT'` → `-XPUT`). Такое значение — блок, в любой форме
+        # (QA PR #31, D1).
         if token in value_options:
             if index + 1 >= len(args):
                 raise GuardError(f"gh option {token} missing value")
+            if parser._is_dynamic(args[index + 1]):
+                raise GuardError(f"dynamic gh global option value cannot prove safety: {token}")
             index += 2
             continue
         if any(token.startswith(prefix + "=") for prefix in ("--repo", "--hostname")):
+            if parser._is_dynamic(token.split("=", 1)[1]):
+                raise GuardError(f"dynamic gh global option value cannot prove safety: {token}")
             index += 1
             continue
-        normalized.append(token)
+        normalized.append(index)
         index += 1
 
     if not normalized:
@@ -847,18 +886,18 @@ def _gh_subcommand(args: Sequence[str]) -> tuple[str | None, List[str]]:
 
     index = 0
     flag_options = {"--help", "--version", "--debug"}
-    while index < len(normalized) and normalized[index] in flag_options:
+    while index < len(normalized) and args[normalized[index]] in flag_options:
         index += 1
     if index >= len(normalized):
         return None, []
-    if normalized[index] == "--":
+    if args[normalized[index]] == "--":
         index += 1
         if index >= len(normalized):
             return None, []
-    if normalized[index].startswith("-"):
-        raise GuardError(f"unknown gh global option: {normalized[index]}")
+    if args[normalized[index]].startswith("-"):
+        raise GuardError(f"unknown gh global option: {args[normalized[index]]}")
 
-    return normalized[index].lower(), list(normalized[index + 1 :])
+    return args[normalized[index]].lower(), list(normalized[index + 1 :])
 
 
 def _gh_api_option_name(word: str) -> str:
@@ -878,20 +917,37 @@ def _gh_api_option_name(word: str) -> str:
 def _gh_api_endpoint(args: Sequence[str]) -> tuple[str | None, bool]:
     """Return gh api endpoint/subcommand and whether the body is opaque."""
 
+    endpoint, _, opaque_body = _gh_api_scan(args, [parser._is_dynamic(word) for word in args])
+    return endpoint, opaque_body
+
+
+def _gh_api_scan(
+    args: Sequence[str], dynamic: Sequence[bool]
+) -> tuple[str | None, int | None, bool]:
+    """Endpoint gh api, его индекс и непрозрачность тела.
+
+    `dynamic[i]` — признак динамики слова `args[i]`: по токену (прежняя семантика)
+    или по сырому слову с учётом кавычек (P1, только прямой вызов `gh api`).
+    """
+
     endpoint: str | None = None
+    endpoint_index: int | None = None
     opaque_body = False
     index = 0
     while index < len(args):
         word = args[index]
         lower = word.lower()
-        if parser._is_dynamic(word):
+        if dynamic[index]:
             # A dynamic option value/path can hide a protected mutation.
             if endpoint is None:
-                raise GuardError("dynamic gh api endpoint/option cannot prove safety")
+                raise GuardError(
+                    "dynamic gh api endpoint/option cannot prove safety: " + _GH_API_DYNAMIC_HINT
+                )
         if word == "--":
             index += 1
             if index < len(args) and endpoint is None:
                 endpoint = args[index]
+                endpoint_index = index
             break
         option = _gh_api_option_name(word)
         if option in _GH_API_VALUE_OPTIONS:
@@ -902,7 +958,7 @@ def _gh_api_endpoint(args: Sequence[str]) -> tuple[str | None, bool]:
                 # Проверка применяется к КАЖДОМУ вхождению: одного значения,
                 # которое не доказано как GET, достаточно для блока, сколько бы
                 # вхождений ни стояло рядом.
-                if parser._is_dynamic(value):
+                if dynamic[index + 1]:
                     raise GuardError(
                         f"gh api method value is dynamic — GET not proven: {word} {value}"
                     )
@@ -934,8 +990,241 @@ def _gh_api_endpoint(args: Sequence[str]) -> tuple[str | None, bool]:
             raise GuardError(f"unknown gh api option: {word}")
         if endpoint is None:
             endpoint = word
+            endpoint_index = index
         index += 1
-    return endpoint, opaque_body
+    return endpoint, endpoint_index, opaque_body
+
+
+def _gh_word_dynamic(word) -> bool:
+    """P1: динамика слова `gh api` по сырому тексту с учётом кавычек.
+
+    `$` и обратная кавычка активны вне кавычек и в двойных кавычках, glob-символы —
+    только вне кавычек. Фигурные скобки — динамика независимо от кавычек: gh сам
+    подставляет `{owner}`, `{repo}`, `{branch}`, и `{branch}` может быть `main`.
+    """
+
+    return word.dynamic or "{" in word.value or "}" in word.value
+
+
+def _gh_api_get_proven(tail: Sequence[str], raw: Sequence | None) -> bool:
+    """P4: `gh api` с динамическим endpoint доказанно делает GET.
+
+    Все условия обязательны: динамическое слово ровно одно и это endpoint; оно
+    начинается с литерального символа, отличного от `-`; все `$`/обратные кавычки
+    в нём внутри двойных кавычек (word splitting не дробит слово на опции) и
+    неквотированных glob-символов нет; метода (`-X`/`--method`), полей (`-f`/`-F`/
+    `--field`/`--raw-field`) и `--input` нет ни в какой форме, а прочие опции — только
+    опции вывода из allowlist (`-H` тоже нет: заголовок переопределяет метод). Без
+    метода и полей gh делает GET. Литеральные проверки (merge, GraphQL, защищённая
+    ветка) вызывающий применяет дальше.
+    """
+
+    if raw is None:
+        return False
+    endpoint_index: int | None = None
+    index = 0
+    while index < len(tail):
+        word = tail[index]
+        if word in _GH_API_GET_VALUE_OPTIONS:
+            if index + 1 >= len(tail):
+                return False
+            index += 2
+            continue
+        if word.startswith(_GH_API_GET_VALUE_PREFIXES) or word in _GH_API_GET_FLAG_OPTIONS:
+            index += 1
+            continue
+        if word.startswith("-"):
+            return False
+        if endpoint_index is None:
+            endpoint_index = index
+        index += 1
+    if endpoint_index is None:
+        return False
+    for position, word in enumerate(raw):
+        if position != endpoint_index and _gh_word_dynamic(word):
+            return False
+    endpoint = raw[endpoint_index]
+    shell_grammar = parser.shell_grammar
+    if not _gh_word_dynamic(endpoint):
+        return False
+    if any(kind in (shell_grammar.EXPANSION, shell_grammar.PATTERN) for kind in endpoint.kinds):
+        return False
+    return endpoint.kinds[0] == shell_grammar.LITERAL and not endpoint.value.startswith("-")
+
+
+def _is_pulls_endpoint(endpoint: str | None) -> bool:
+    """P6.0: endpoint вида `repos/<o>/<r>/pulls/…` в любой записи.
+
+    Нормализация как у `_is_graphql_endpoint`: percent-decode, нижний регистр,
+    снятие схемы и хоста, запроса и фрагмента, схлопывание `//`. Проверяются и сами
+    сегменты пути, и путь после разрешения `.`/`..`: признак срабатывает, если
+    pulls видно в любой из двух записей.
+    """
+
+    if not endpoint:
+        return False
+    raw = unquote(endpoint).strip().lower()
+    if raw.startswith(("http://", "https://")):
+        path = urlsplit(raw).path
+    else:
+        path = raw.split("?", 1)[0].split("#", 1)[0]
+    path = re.sub(r"/+", "/", path).strip("/")
+    for candidate in (path, posixpath.normpath(path) if path else path):
+        parts = candidate.split("/")
+        if len(parts) >= 4 and parts[0] == "repos" and parts[3] == "pulls":
+            return True
+    return False
+
+
+def _gh_api_methods(tail: Sequence[str]) -> List[str]:
+    """Все указания метода gh api: `-X M`, `-XM`, `--method M`, `--method=M`.
+
+    Сбор намеренно грубый (по любому слову): лишнее совпадение даёт только блок.
+    """
+
+    methods: List[str] = []
+    for index, word in enumerate(tail):
+        lower = word.lower()
+        if word == "-X" or lower == "--method":
+            if index + 1 < len(tail):
+                methods.append(tail[index + 1])
+            else:
+                methods.append("")
+        elif word.startswith("-X") and len(word) > 2:
+            methods.append(word[2:])
+        elif lower.startswith("--method="):
+            methods.append(word.split("=", 1)[1])
+    return methods
+
+
+def _gh_api_pulls_non_get(endpoint: str | None, tail: Sequence[str]) -> bool:
+    """P6.0: метод не GET для endpoint вида pulls (вне доказанного P6.1)."""
+
+    return _is_pulls_endpoint(endpoint) and any(
+        method.upper() != "GET" for method in _gh_api_methods(tail)
+    )
+
+
+def _repository_root() -> str | None:
+    try:
+        proc = _run_git(["rev-parse", "--show-toplevel"], dict(os.environ), None,
+                        "find repository root for PR body file")
+    except GuardError:
+        return None
+    root = proc.stdout.strip() if proc.returncode == 0 and proc.stdout else ""
+    return root or None
+
+
+def _pr_body_path_proven(path: str, cwd_stable: bool) -> bool:
+    """P6.1: `body=@<путь>` — обычный файл внутри `<корень>/.overgate-runtime/`.
+
+    Путь относительный, начинается с `.overgate-runtime/`, без `..`, `.`, пустых
+    сегментов и обратной косой черты; команда не меняет рабочий каталог. После
+    `realpath` файл обязан остаться внутри `.overgate-runtime` корня репозитория
+    (симлинк наружу — блок) и быть обычным файлом. `@-` (stdin) — блок: через
+    `< .env` или `cat .env |` он публикует любой файл. Подмена файла после проверки
+    не закрывается: gh читает файл сам.
+    """
+
+    if not cwd_stable or not path or "\\" in path or os.path.isabs(path) or ":" in path:
+        return False
+    parts = path.split("/")
+    if len(parts) < 2 or parts[0] != _GH_PR_PATCH_RUNTIME:
+        return False
+    if any(part in ("", ".", "..") for part in parts[1:]):
+        return False
+    root = _repository_root()
+    if root is None:
+        return False
+    try:
+        # Команда идёт из корня репозитория: относительный путь gh разрешит от него же.
+        cwd = os.getcwd()
+        if os.path.realpath(cwd) != os.path.realpath(root):
+            return False
+        # Ни `.overgate-runtime`, ни промежуточный каталог, ни сам файл не могут быть
+        # симлинком: сравнение после realpath с уже разрешённым каталогом пропускало
+        # `.overgate-runtime → .` и ссылку на внешний каталог (QA PR #31, D2).
+        current = cwd
+        for index, part in enumerate(parts):
+            current = os.path.join(current, part)
+            mode = os.lstat(current).st_mode
+            last = index == len(parts) - 1
+            if not (stat.S_ISREG(mode) if last else stat.S_ISDIR(mode)):
+                return False
+        runtime = os.path.realpath(os.path.join(root, _GH_PR_PATCH_RUNTIME))
+        target = os.path.realpath(current)
+        return target != runtime and os.path.commonpath([runtime, target]) == runtime
+    except (OSError, ValueError):
+        return False
+
+
+def _gh_api_pr_patch_index(
+    args: Sequence[str], positions: Sequence[int], tail: Sequence[str],
+    raw_tail: Sequence | None, cwd_stable: bool,
+) -> int | None:
+    """P6.1: индекс endpoint в `tail`, если доказан PATCH только title/body PR.
+
+    Условия (все обязательны): сырые слова прямого вызова без динамики; перед `api`
+    и в хвосте нет глобальных опций gh; каждое указание метода — PATCH; endpoint
+    ровно `repos/<owner>/<repo>/pulls/<номер>`; поля только `title`/`body` через
+    `-f`/`-F`/`--raw-field`/`--field`; `body=@путь` только у `-F`/`--field` и только
+    из `.overgate-runtime/`; иных опций, кроме `--jq`/`-q`, нет. Иначе None.
+    """
+
+    if raw_tail is None or not args or args[0] != "api":
+        return None
+    if list(positions) != list(range(1, len(args))):
+        return None
+    if any(_gh_word_dynamic(word) for word in raw_tail):
+        return None
+    methods: List[str] = []
+    fields: List[tuple[bool, str]] = []
+    endpoint_index: int | None = None
+    index = 0
+    while index < len(tail):
+        word = tail[index]
+        if word in ("-X", "--method", "-f", "-F", "--raw-field", "--field", "--jq", "-q"):
+            if index + 1 >= len(tail):
+                return None
+            value = tail[index + 1]
+            if word in ("-X", "--method"):
+                methods.append(value)
+            elif word in ("-f", "-F", "--raw-field", "--field"):
+                fields.append((word in ("-F", "--field"), value))
+            index += 2
+            continue
+        if word.startswith("--method="):
+            methods.append(word.split("=", 1)[1])
+        elif word.startswith(("--raw-field=", "--field=")):
+            fields.append((word.startswith("--field="), word.split("=", 1)[1]))
+        elif word.startswith("-X") and len(word) > 2:
+            methods.append(word[2:])
+        elif word.startswith(("-f", "-F")) and len(word) > 2:
+            fields.append((word.startswith("-F"), word[2:]))
+        elif word.startswith("--jq="):
+            pass
+        elif word.startswith("-"):
+            return None
+        elif endpoint_index is None:
+            endpoint_index = index
+        else:
+            return None
+        index += 1
+    if endpoint_index is None or not methods:
+        return None
+    if any(method.upper() != "PATCH" for method in methods):
+        return None
+    match = _GH_PR_PATCH_ENDPOINT.fullmatch(tail[endpoint_index])
+    if match is None or {match.group(1), match.group(2)} & {".", ".."}:
+        return None
+    for typed, field in fields:
+        key, separator, value = field.partition("=")
+        if not separator or key not in _GH_PR_PATCH_FIELDS:
+            return None
+        if typed and value.startswith("@"):
+            if key != "body" or not _pr_body_path_proven(value[1:], cwd_stable):
+                return None
+    return endpoint_index
 
 
 def _literal_gh_mutation_candidate(words: Sequence[str]) -> bool:
@@ -964,6 +1253,8 @@ def _literal_gh_mutation_candidate(words: Sequence[str]) -> bool:
                 if "mergepullrequest" in low or "enablepullrequestautomerge" in low:
                     return True
                 if _is_graphql_endpoint(endpoint) and opaque_body:
+                    return True
+                if _gh_api_pulls_non_get(endpoint, tail):
                     return True
         except GuardError:
             return True
@@ -996,8 +1287,18 @@ def _gh_method_is_mutating(args: Sequence[str]) -> bool:
     return False
 
 
-def _check_gh(args: Sequence[str]) -> str | None:
-    subcommand, tail = _gh_subcommand(args)
+def _check_gh(
+    args: Sequence[str], raw_words: Sequence | None = None, *,
+    pr_patch_allowed: bool = False, cwd_stable: bool = False,
+) -> str | None:
+    """Семантика gh. `raw_words` — сырые слова argv (P1), только для прямого вызова.
+
+    `pr_patch_allowed` — вызов прямой и верхнего уровня (не носитель, не alias, не
+    `sh -c`), поэтому к нему применимо P6.1; `cwd_stable` — в команде нет `cd`/`pushd`.
+    """
+
+    subcommand, positions = _gh_subcommand_positions(args)
+    tail = [args[position] for position in positions]
     if subcommand is None:
         return None
     if parser._is_dynamic(subcommand):
@@ -1029,11 +1330,29 @@ def _check_gh(args: Sequence[str]) -> str | None:
     if subcommand != "api":
         return None
 
-    endpoint, opaque_body = _gh_api_endpoint(tail)
+    # P1: для слов прямого `gh api` динамика берётся по сырому тексту с учётом
+    # кавычек; без сырых слов (обёртки, alias) — прежний признак по токену.
+    raw_tail = [raw_words[position] for position in positions] if raw_words is not None else None
+    if raw_tail is not None:
+        dynamic = [_gh_word_dynamic(word) for word in raw_tail]
+    else:
+        dynamic = [parser._is_dynamic(word) for word in tail]
+    pr_patch_index = (
+        _gh_api_pr_patch_index(args, positions, tail, raw_tail, cwd_stable)
+        if pr_patch_allowed else None
+    )
+    if pr_patch_index is not None:
+        # P6.1: доказанный PATCH title/body PR; литеральные проверки ниже действуют дальше.
+        endpoint, opaque_body = tail[pr_patch_index], False
+    elif any(dynamic) and _gh_api_get_proven(tail, raw_tail):
+        # P4: доказанный GET; литеральные проверки ниже действуют дальше.
+        endpoint, opaque_body = tail[dynamic.index(True)], False
+    else:
+        endpoint, endpoint_index, opaque_body = _gh_api_scan(tail, dynamic)
+        if endpoint_index is not None and dynamic[endpoint_index]:
+            raise GuardError("dynamic gh api endpoint cannot prove safety: " + _GH_API_DYNAMIC_HINT)
     joined = " ".join(tail)
     low = joined.lower()
-    if endpoint and parser._is_dynamic(endpoint):
-        raise GuardError("dynamic gh api endpoint cannot prove safety")
     if re.search(r"/pulls/[^\s/]+/merge(?:[/?#\s]|$)", low):
         return "GitHub REST pull-request merge mutation is operator-only"
     if "mergepullrequest" in low or "enablepullrequestautomerge" in low:
@@ -1048,6 +1367,9 @@ def _check_gh(args: Sequence[str]) -> str | None:
     )
     if protected_api and _gh_method_is_mutating(tail):
         return "GitHub API mutation of protected branch is forbidden"
+    # P6.0 — после литеральных проверок, чтобы их причины не менялись (AC3).
+    if pr_patch_index is None and _gh_api_pulls_non_get(endpoint, tail):
+        return _GH_PR_NON_GET_REASON
     return None
 
 
@@ -1174,6 +1496,8 @@ def _check_words(
     git_cwd: str | None = None,
     depth: int = 0,
     alias_shell: bool = False,
+    raw_words: Sequence | None = None,
+    cwd_changes: bool = True,
 ) -> str | None:
     leading_env = _leading_assignments(words)
     merged_git_env = dict(os.environ if git_env is None else git_env)
@@ -1184,6 +1508,11 @@ def _check_words(
     _check_git_env_assignments(leading_env)
     git_context_override = git_context_override or _leading_git_context_override(words)
     words = parser._strip_prefixes(words)
+    # Сырые слова (P1) остаются только у прямого вызова: снятые префиксы — начало
+    # сегмента, поэтому слова команды — его хвост той же длины и с теми же значениями.
+    if raw_words is not None:
+        raw_tail = list(raw_words)[len(raw_words) - len(words):] if len(words) <= len(raw_words) else []
+        raw_words = raw_tail if [word.value for word in raw_tail] == list(words) else None
     if not words:
         if alias_shell and leading_env:
             raise GuardError("stateful shell alias assignment cannot prove Git context")
@@ -1267,7 +1596,11 @@ def _check_words(
             depth=depth,
         )
     if executable == "gh":
-        return _check_gh(args)
+        return _check_gh(
+            args, raw_words[1:] if raw_words is not None else None,
+            pr_patch_allowed=raw_words is not None and depth == 0 and not alias_shell,
+            cwd_stable=not cwd_changes,
+        )
 
     # Opaque executable may interpret its argv as code. Reuse the commit
     # classifier's single-source list of commands known to consume operands as
@@ -1282,7 +1615,7 @@ def _check_words(
     return None
 
 
-def _segments(command: str) -> Iterable[Sequence[str]]:
+def _segments(command: str) -> Iterable[tuple[Sequence[str], Sequence | None]]:
     command = parser._splice_line_continuations(command)
     arithmetic_blanked = parser._blank_ranges(command, parser._arithmetic_spans(command))
     heredocs, uncertain_heredoc = parser._heredoc_spans(arithmetic_blanked)
@@ -1307,7 +1640,18 @@ def _segments(command: str) -> Iterable[Sequence[str]]:
         if _MUTATION_WORDS.search(command):
             raise GuardError("ambiguous shell syntax contains protected-mutation candidate")
         return
-    yield from parser._segments(tokens)
+    token_segments = list(parser._segments(tokens))
+    # P1/P4: сырые слова с признаком кавычек — только для текста без подстановок и
+    # затёртых диапазонов и при точном совпадении с токенами. Затёртая арифметика
+    # иначе сдвигает слова: значением `-q`/`--jq` становилась следующая опция метода
+    # (Code Review PR #31, B2). Без сырых слов — прежняя семантика по токенам.
+    raw = (
+        parser._aligned_raw_segments(tokenize_source, token_segments)
+        if parser._raw_text_is_exact(command, tokenize_source, substitutions, False)
+        else None
+    )
+    for index, segment in enumerate(token_segments):
+        yield segment, (raw[index].words if raw is not None else None)
 
 
 def _check_command(
@@ -1329,15 +1673,41 @@ def _check_command(
     # её интерпретацию проверкой каждого сегмента в исходном Git-контексте.
     if alias_shell and (len(segments) != 1 or parser._arithmetic_spans(command)):
         raise GuardError("compound shell alias cannot prove stable Git context")
-    for segment in segments:
+    # P6.1: относительный путь тела PR проверяется от каталога guard; любая смена
+    # каталога в команде (`cd`, `pushd`, `popd` в любом сегменте) отменяет доказательство.
+    # Смену каталога внутри строки (`eval "cd …"`, `trap 'cd …' DEBUG`) по словам не
+    # увидеть, поэтому путь тела доказуем, только если вся команда — один сегмент
+    # (Code Review PR #31 на 709cf43).
+    cwd_changes = len(segments) != 1 or any(
+        _basename(word) in _CWD_CHANGING_COMMANDS for segment, _ in segments for word in segment
+    )
+    for segment, raw_words in segments:
         reason = _check_words(segment, git_env=git_env, git_cwd=git_cwd,
-                              git_context_override=git_context_override, depth=depth, alias_shell=alias_shell)
+                              git_context_override=git_context_override, depth=depth,
+                              alias_shell=alias_shell, raw_words=raw_words,
+                              cwd_changes=cwd_changes)
         if reason:
             return reason
     return None
 
 
+def _utf8_stderr() -> None:
+    """Писать причину отказа в UTF-8 независимо от кодировки консоли.
+
+    Текст отказа P4 содержит кириллицу. Без PYTHONIOENCODING (Windows без UTF-8 mode,
+    локаль C) stderr Python пишет в ANSI code page или ASCII с backslashreplace, и
+    совет доходил как `\\uXXXX`. Прежние причины guard были ASCII и этого не выявляли.
+    Вердикт и код возврата не меняются; при неудаче перенастройки вывод остаётся прежним.
+    """
+
+    try:
+        sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
+    except (AttributeError, ValueError, OSError):
+        pass
+
+
 def main() -> int:
+    _utf8_stderr()
     raw = sys.stdin.read()
     try:
         reason = _check_command(_payload_command(raw))

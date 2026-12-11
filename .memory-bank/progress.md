@@ -1,5 +1,13 @@
 # Progress
 
+## v5.0.0-rc.4 — ложные блокировки read-only команд, реализация (2026-12-09)
+
+Ветка `ccr-a5d4aaca-oxralz` от `main` `e04bec0`, план v0.10. P1 (кавычки слов `gh api` в
+guard), P3a (посегментный sed/awk), P3b (`rm`), P4 (GET с динамическим endpoint), P5 (текст
+отказа); версия `5.0.0-rc.4`. RED на хуках `main`: classifier 5, guard 5, commit-gate 1,
+сквозной AC10 4 FAIL; GREEN на ветке, прежние ожидания без изменений. Pending: CI, QA, Code
+Review, финализация, pre-release `v5.0.0-rc.4`.
+
 ## v5.0.0-rc.3 — перенос исправления хука Bash из v4.0.1 (2026-11-27)
 
 Ветка `fix/v5-hook-timeout-lockout` от `main` `f275710`. Перенос PR #29 (`fc81cf4..0dd3535`)

@@ -457,3 +457,179 @@ def splice_line_continuations(command: str) -> str:
         result.append(char)
         index += 1
     return "".join(result)
+
+
+# ---------------------------------------------------------------------------
+# Сырые слова и простые сегменты с признаком раскрытия по кавычкам.
+#
+# Токенизатор разборщиков (`shlex` в режиме posix) снимает кавычки, поэтому по
+# готовому токену уже не видно, был ли `$` или `*` активен для оболочки. Здесь
+# тот же разбор на слова и сегменты повторяется по СЫРОМУ тексту, и каждому
+# символу значения слова приписывается вид: буквальный, раскрытие внутри
+# двойных кавычек, раскрытие вне кавычек или шаблон вне кавычек.
+#
+# Правило вида — грамматика оболочки:
+# * `$` и обратная кавычка активны вне кавычек и внутри двойных кавычек; запись
+#   `$'…'`/`$"…"` начинается с неквотированного `$` и потому тоже раскрытие;
+# * `* ? [ ]` и фигурные скобки активны только вне кавычек (шаблон имён файлов и
+#   раскрытие скобок могут дать несколько слов);
+# * экранированный символ вне кавычек и всё внутри одинарных кавычек буквальны.
+#
+# Значения слов и границы сегментов повторяют токенизатор классификатора
+# (`shlex`, posix, пунктуация `;&|()<>` и перевод строки, пробелы ` \t\r`) с
+# одним отличием в безопасную сторону: границей сегмента служит только
+# неквотированная пунктуация. Вызывающий обязан сверить результат с токенами и
+# при любом расхождении от сырых слов отказаться.
+# ---------------------------------------------------------------------------
+
+LITERAL = "literal"
+QUOTED_EXPANSION = "quoted-expansion"
+EXPANSION = "expansion"
+PATTERN = "pattern"
+
+_RAW_PUNCTUATION = frozenset(";&|()<>\n")
+_RAW_SEPARATORS = frozenset(";&|()\n")
+_RAW_WHITESPACE = frozenset(" \t\r")
+_RAW_EXPANSION_CHARACTERS = frozenset("$`")
+_RAW_PATTERN_CHARACTERS = frozenset("*?[]{}")
+
+
+@dataclass(frozen=True)
+class ShellWord:
+    """Слово после снятия кавычек и вид каждого символа его значения."""
+
+    value: str
+    kinds: Tuple[str, ...]
+
+    @property
+    def dynamic(self) -> bool:
+        """Может ли оболочка заменить слово чем-то иным, чем его буквальный текст."""
+
+        return any(kind != LITERAL for kind in self.kinds)
+
+
+@dataclass(frozen=True)
+class RawSegment:
+    """Простой сегмент: его сырой текст и слова."""
+
+    text: str
+    words: Tuple[ShellWord, ...]
+
+
+def _raw_tokens(text: str) -> Optional[List[Tuple[ShellWord, int, int, bool]]]:
+    """Слова и пунктуация сырого текста: (слово, начало, конец, неквотированная пунктуация)."""
+
+    tokens: List[Tuple[ShellWord, int, int, bool]] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if char in _RAW_WHITESPACE:
+            index += 1
+            continue
+        if char in _RAW_PUNCTUATION:
+            end = index
+            while end < length and text[end] in _RAW_PUNCTUATION:
+                end += 1
+            run = text[index:end]
+            tokens.append((ShellWord(run, (LITERAL,) * len(run)), index, end, True))
+            index = end
+            continue
+
+        start = index
+        chars: List[str] = []
+        kinds: List[str] = []
+        while index < length:
+            char = text[index]
+            if char in _RAW_WHITESPACE or char in _RAW_PUNCTUATION:
+                break
+            if char == "'":
+                close = text.find("'", index + 1)
+                if close < 0:
+                    return None
+                body = text[index + 1 : close]
+                chars.extend(body)
+                kinds.extend([LITERAL] * len(body))
+                index = close + 1
+                continue
+            if char == '"':
+                index += 1
+                while True:
+                    if index >= length:
+                        return None
+                    char = text[index]
+                    if char == '"':
+                        index += 1
+                        break
+                    if char == "\\":
+                        if index + 1 >= length:
+                            return None
+                        following = text[index + 1]
+                        # Как у shlex: `\\` и `\"` дают сам символ, прочее сохраняет
+                        # обратную косую черту. Для оболочки `\$` и `` \` `` внутри
+                        # двойных кавычек тоже буквальны — раскрытием их не считаем.
+                        if following not in '\\"':
+                            chars.append("\\")
+                            kinds.append(LITERAL)
+                        chars.append(following)
+                        kinds.append(LITERAL)
+                        index += 2
+                        continue
+                    chars.append(char)
+                    kinds.append(
+                        QUOTED_EXPANSION if char in _RAW_EXPANSION_CHARACTERS else LITERAL
+                    )
+                    index += 1
+                continue
+            if char == "\\":
+                if index + 1 >= length:
+                    return None
+                chars.append(text[index + 1])
+                kinds.append(LITERAL)
+                index += 2
+                continue
+            chars.append(char)
+            if char in _RAW_EXPANSION_CHARACTERS:
+                kinds.append(EXPANSION)
+            elif char in _RAW_PATTERN_CHARACTERS:
+                kinds.append(PATTERN)
+            else:
+                kinds.append(LITERAL)
+            index += 1
+        tokens.append((ShellWord("".join(chars), tuple(kinds)), start, index, False))
+    return tokens
+
+
+def raw_segments(text: str) -> Optional[List[RawSegment]]:
+    """Простые сегменты сырого текста со словами и видами символов.
+
+    Границей сегмента служит неквотированная пунктуация, целиком состоящая из
+    разделителей команд (`;`, `&`, `|`, скобки, перевод строки) — как у
+    `_segments` классификатора. Пунктуация с `<`/`>` остаётся словом сегмента.
+    Незакрытая кавычка или обратная косая черта в конце текста — None.
+    """
+
+    tokens = _raw_tokens(text)
+    if tokens is None:
+        return None
+    segments: List[RawSegment] = []
+    current: List[Tuple[ShellWord, int, int, bool]] = []
+
+    def flush() -> None:
+        if current:
+            segments.append(
+                RawSegment(
+                    text[current[0][1] : current[-1][2]],
+                    tuple(token[0] for token in current),
+                )
+            )
+            current.clear()
+
+    for token in tokens:
+        word, _, _, punctuation = token
+        if punctuation and set(word.value) <= _RAW_SEPARATORS:
+            flush()
+            continue
+        current.append(token)
+    flush()
+    return segments

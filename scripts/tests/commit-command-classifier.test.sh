@@ -535,6 +535,51 @@ expect_class ordinary "gh api repos/o/r/pulls/1 --jq .state"
 expect_class ordinary "gh api -X GET repos/o/r/pulls/1"
 expect_class ordinary 'gh api -H "Accept: application/json" repos/o/r'
 
+# --- Ложные блокировки read-only команд (план 2026-12-09-hook-false-blocks, AC1) ---
+# Чтение скрипта через sed рядом с `;`/`|` (P3a: доказательство инертности по сырому
+# тексту каждого простого сегмента), удаление файла `*.sh` (P3b: точное имя `rm`) и
+# регрессии, которые правка не имеет права задеть.
+expect_class ordinary 'sed -n '\''1,40p'\'' scripts/tests/commit-command-classifier.test.sh; grep -c "expect\|assert" scripts/tests/commit-command-classifier.test.sh'
+expect_class ordinary 'python3 -I x.py "$x"'
+expect_class ordinary ".claude/tools/run-python.sh .claude/tools/publish-pr-comment.py 31 .overgate-runtime/body.md"
+expect_class ordinary "curl -I https://h/"
+expect_class ordinary "curl https://h/ -I"
+expect_class ordinary "curl -O -J https://h/f"
+expect_class ordinary "cc -I inc inc/x.c"
+expect_class ordinary "echo a; sed -n '1,40p' x.sh"
+expect_class ordinary "sed -n '1,40p' x.sh | head -20"
+expect_class ordinary "rm scripts/diag-commit-tier-windows.sh"
+expect_class ordinary "rm -f scripts/diag-commit-tier-windows.sh other.txt"
+expect_class ordinary "gh api repos/o/r/pulls/1 --template '{{.state}}'"
+expect_class ordinary "gh api repos/o/r/pulls/1 --template='{{.state}}'"
+
+# AC4: отрицательные контроли изменённой поверхности. Список — общий с
+# дифференциальным тестом против живого bash (AC7), поэтому живёт в одном файле.
+NEGATIVE_CONTROLS="$ROOT/scripts/tests/fixtures/commit-classifier-negative-controls.tsv"
+NEGATIVE_COUNT=0
+while IFS="$(printf '\t')" read -r expected command; do
+  case "$expected" in ''|'#'*) continue ;; esac
+  NEGATIVE_COUNT=$((NEGATIVE_COUNT + 1))
+  actual="$(classify "$command" 2>/dev/null)"
+  rc=$?
+  case "$expected" in
+    commit) [ "$rc" -eq 0 ] && [ "$actual" = commit ] ;;
+    not-ordinary) [ "$rc" -eq 0 ] && { [ "$actual" = ambiguous ] || [ "$actual" = commit ]; } ;;
+    *) false ;;
+  esac
+  if [ $? -eq 0 ]; then
+    ok "$expected ($actual): $command"
+  else
+    no "$command — ожидалось '$expected', получен '$actual' (код $rc)"
+  fi
+done < "$NEGATIVE_CONTROLS"
+# Защита от вырождения: пустой или обрезанный файл контролей не должен давать зелёный прогон.
+if [ "$NEGATIVE_COUNT" -eq 72 ]; then
+  ok "отрицательных контролей AC4: $NEGATIVE_COUNT"
+else
+  no "отрицательных контролей AC4: $NEGATIVE_COUNT, ожидалось 72"
+fi
+
 # --- Мутация: снятие защиты awk / возврат носителей в allowlist открывает fail-open -
 # Если снять проверку execution surface у awk ИЛИ вернуть submodule в allowlist,
 # скрытый git commit снова пройдёт как ordinary — эта проверка обязана краснеть.

@@ -79,6 +79,8 @@ _HeredocSpan = shell_grammar.HeredocSpan
 _read_heredoc_word = shell_grammar.read_heredoc_word
 _heredoc_spans = shell_grammar.heredoc_spans
 _splice_line_continuations = shell_grammar.splice_line_continuations
+# Сырые сегменты с признаком кавычек — тоже из общего модуля (P3a и guard, P1).
+_raw_segments = shell_grammar.raw_segments
 
 
 class CommandClass(str, Enum):
@@ -261,11 +263,13 @@ _SHELL_SHORT_FLAG_CHARS = set("abefhkmnptuvxBCEHPTlrsD")
 # не нужно перечислять). Обычный динамический data-аргумент сам по себе не
 # запускает полный test-gate.
 #
-# ``awk``/``sed`` сюда НЕ входят: они НОСИТЕЛИ произвольных команд. sed остаётся
-# opaque carrier из-за ``e``-команды. Для awk есть узкий proof ниже: только ПРЯМОЙ
-# вызов с literal single-quoted program без ``system()``, pipe/coprocess, ``getline``
-# и ``@load`` считается ordinary. Все остальные awk-формы остаются fail-closed.
-# Это позволяет обычный ``awk '{print $1}'`` без превращения awk в data-only allowlist.
+# ``awk``/``sed`` сюда НЕ входят: они НОСИТЕЛИ произвольных команд (у sed — команда
+# ``e`` и флаг ``s///e``, у awk — ``system()``, pipe/coprocess). Для обоих есть узкие
+# доказательства ниже (``_classify_proven_inert_awk``/``_classify_proven_inert_sed``):
+# ordinary получает только литеральная программа из whitelist без исполнения и
+# записи. Доказательство применяется к всему источнику из одной команды и к сырому
+# тексту каждого простого сегмента (рядом с ``;``, ``&&``, ``|``). Все остальные формы
+# остаются fail-closed — без превращения awk/sed в data-only allowlist.
 _NON_CARRIER_COMMANDS = {
     ":",
     "[",
@@ -868,6 +872,57 @@ def _segments(tokens: Sequence[str]) -> Iterable[List[str]]:
         yield current
 
 
+def _aligned_raw_segments(
+    source: str, token_segments: Sequence[Sequence[str]]
+) -> Optional[List["shell_grammar.RawSegment"]]:
+    """Сырые сегменты того же текста, если они совпадают с токен-сегментами.
+
+    ``source`` — ровно тот текст, что получил ``_tokenize``. Сырые сегменты
+    берутся у кавычко-зависимого сканера общего модуля. Совпадать обязаны число,
+    порядок и значения слов каждого сегмента; любое расхождение (например, слово
+    ``";"`` в кавычках, которое токен-разбор считает разделителем) — None, и
+    вызывающий остаётся на прежнем, более строгом пути.
+    """
+
+    raw = _raw_segments(source)
+    if raw is None or len(raw) != len(token_segments):
+        return None
+    for raw_segment, token_segment in zip(raw, token_segments):
+        if [word.value for word in raw_segment.words] != list(token_segment):
+            return None
+    return raw
+
+
+def _raw_text_is_exact(
+    command: str, tokenize_source: str, substitutions: Sequence[str], uncertain: bool
+) -> bool:
+    """Совпадает ли текст для токенизации с тем, что исполнит shell, буквально.
+
+    Сырые сегменты (P3a, P1/P4 в guard) допустимы только тогда: нет активных
+    подстановок, нет неопределённости разбора и ни один диапазон не затёрт —
+    ``tokenize_source`` побайтно равен исходной команде после склейки переносов.
+    Затирание арифметики, тел heredoc и комментариев меняет текст; результат
+    ``$((…))`` bash склеивает с соседним словом, и сырое слово перестаёт быть
+    тем, что получит программа.
+    """
+
+    return not substitutions and not uncertain and tokenize_source == command
+
+
+def _prove_segment_inert(raw_text: str) -> CommandClass:
+    """P3a: доказательство инертности sed/awk по сырому тексту одного сегмента.
+
+    Применяются те же узкие доказательства, что и ко всему источнику; кавычки
+    программы видны в сыром тексте, а не восстанавливаются из токенов. Любой
+    исход, кроме доказанного ordinary, оставляет сегмент ambiguous.
+    """
+
+    for proof in (_classify_proven_inert_awk, _classify_proven_inert_sed):
+        if proof(raw_text) is CommandClass.ORDINARY:
+            return CommandClass.ORDINARY
+    return CommandClass.AMBIGUOUS
+
+
 def _strip_prefixes(words: Sequence[str]) -> List[str]:
     """Снять служебные слова перед именем команды сегмента.
 
@@ -1400,6 +1455,13 @@ def _classify_simple(
             argument and not argument.startswith("-") and not _is_dynamic(argument)
             for argument in arguments
         ) else CommandClass.AMBIGUOUS)
+    if executable == "rm":
+        # P3b: rm удаляет операнды и не исполняет их, поэтому операнд `*.sh` или
+        # слово `commit` вложенной командой не являются. Сравнение — по точному
+        # слову, как у cp: `./rm` — неизвестный файл и остаётся под общим путём.
+        # В `_NON_CARRIER_COMMANDS` rm не входит: этот список выключает скан argv в
+        # guard. Подстановки в операндах классифицируются отдельно, как прежде.
+        return CommandClass.ORDINARY
     if name == "eval":
         if not arguments:
             return CommandClass.ORDINARY
@@ -1557,7 +1619,28 @@ def classify_command(command: str) -> CommandClass:
     tokens = _tokenize(tokenize_source)
     if tokens is None:
         return _merge(nested + [CommandClass.AMBIGUOUS])
-    direct = [_classify_simple(segment) for segment in _segments(tokens)]
+    token_segments = list(_segments(tokens))
+    direct = [_classify_simple(segment) for segment in token_segments]
+    # P3a: рядом с `;`, `&&` или `|` доказательство инертности sed/awk для всего
+    # источника неприменимо, и чтение скрипта уходило в общий путь носителя.
+    # Доказательство применяется к сырому тексту каждого простого сегмента, только
+    # если сырые сегменты совпали с токен-сегментами, и только понижает ambiguous
+    # до ordinary: commit соседнего сегмента или подстановки не понижается.
+    # Только для текста, который разбор видит ровно так же, как shell: без
+    # подстановок и без затёртых диапазонов (арифметика, тела heredoc, комментарии).
+    # Иначе сырой сегмент расходится с исполняемым словом: результат `$((…))`
+    # bash склеивает с программой sed/awk (Code Review PR #31, B1).
+    if CommandClass.AMBIGUOUS in direct and _raw_text_is_exact(
+        command, tokenize_source, substitutions,
+        uncertain_substitution or uncertain_heredoc,
+    ):
+        raw_segments = _aligned_raw_segments(tokenize_source, token_segments)
+        if raw_segments is not None:
+            direct = [
+                _prove_segment_inert(raw.text) if segment_class is CommandClass.AMBIGUOUS
+                else segment_class
+                for segment_class, raw in zip(direct, raw_segments)
+            ]
     verdict = _merge(nested + direct)
 
     # Запасной вердикт: разбор вручную никогда не совпадёт с полной грамматикой
