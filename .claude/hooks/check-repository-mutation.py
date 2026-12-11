@@ -27,10 +27,12 @@ sys.path[:] = [
 try:
     import importlib.util
     import json
+    import posixpath
+    import stat
     import re
     import subprocess
     from typing import Iterable, List, Sequence
-    from urllib.parse import urlsplit
+    from urllib.parse import unquote, urlsplit
 except Exception as exc:
     print(
         f"BLOCKED fail-secure: repository mutation guard import failed: {exc}",
@@ -111,6 +113,15 @@ _GH_API_FLAG_OPTIONS = {"--paginate", "--slurp", "--silent", "--verbose", "--inc
 _GH_API_GET_VALUE_OPTIONS = {"--jq", "-q", "--template", "-t"}
 _GH_API_GET_VALUE_PREFIXES = ("--jq=", "--template=")
 _GH_API_GET_FLAG_OPTIONS = {"--paginate", "--slurp", "--silent", "--include", "-i", "--verbose"}
+# P6 (план v0.12, ADR §3.41): PATCH заголовка/описания PR. Ключи полей и точный endpoint.
+_GH_PR_PATCH_FIELDS = {"title", "body"}
+_GH_PR_PATCH_ENDPOINT = re.compile(r"repos/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)/pulls/[1-9][0-9]*")
+_GH_PR_PATCH_RUNTIME = ".overgate-runtime"
+_GH_PR_NON_GET_REASON = (
+    "метод не GET для pull request: guard пропускает только PATCH полей title/body "
+    "литерального repos/<owner>/<repo>/pulls/<номер> прямым вызовом gh (ADR §3.41)"
+)
+_CWD_CHANGING_COMMANDS = {"cd", "pushd", "popd"}
 _GH_API_DYNAMIC_HINT = (
     "endpoint с неквотированной переменной не доказан; "
     "заключи endpoint в двойные кавычки и не передавай метод/поля"
@@ -1041,6 +1052,170 @@ def _gh_api_get_proven(tail: Sequence[str], raw: Sequence | None) -> bool:
     return endpoint.kinds[0] == shell_grammar.LITERAL and not endpoint.value.startswith("-")
 
 
+def _is_pulls_endpoint(endpoint: str | None) -> bool:
+    """P6.0: endpoint вида `repos/<o>/<r>/pulls/…` в любой записи.
+
+    Нормализация как у `_is_graphql_endpoint`: percent-decode, нижний регистр,
+    снятие схемы и хоста, запроса и фрагмента, схлопывание `//`. Проверяются и сами
+    сегменты пути, и путь после разрешения `.`/`..`: признак срабатывает, если
+    pulls видно в любой из двух записей.
+    """
+
+    if not endpoint:
+        return False
+    raw = unquote(endpoint).strip().lower()
+    if raw.startswith(("http://", "https://")):
+        path = urlsplit(raw).path
+    else:
+        path = raw.split("?", 1)[0].split("#", 1)[0]
+    path = re.sub(r"/+", "/", path).strip("/")
+    for candidate in (path, posixpath.normpath(path) if path else path):
+        parts = candidate.split("/")
+        if len(parts) >= 4 and parts[0] == "repos" and parts[3] == "pulls":
+            return True
+    return False
+
+
+def _gh_api_methods(tail: Sequence[str]) -> List[str]:
+    """Все указания метода gh api: `-X M`, `-XM`, `--method M`, `--method=M`.
+
+    Сбор намеренно грубый (по любому слову): лишнее совпадение даёт только блок.
+    """
+
+    methods: List[str] = []
+    for index, word in enumerate(tail):
+        lower = word.lower()
+        if word == "-X" or lower == "--method":
+            if index + 1 < len(tail):
+                methods.append(tail[index + 1])
+            else:
+                methods.append("")
+        elif word.startswith("-X") and len(word) > 2:
+            methods.append(word[2:])
+        elif lower.startswith("--method="):
+            methods.append(word.split("=", 1)[1])
+    return methods
+
+
+def _gh_api_pulls_non_get(endpoint: str | None, tail: Sequence[str]) -> bool:
+    """P6.0: метод не GET для endpoint вида pulls (вне доказанного P6.1)."""
+
+    return _is_pulls_endpoint(endpoint) and any(
+        method.upper() != "GET" for method in _gh_api_methods(tail)
+    )
+
+
+def _repository_root() -> str | None:
+    try:
+        proc = _run_git(["rev-parse", "--show-toplevel"], dict(os.environ), None,
+                        "find repository root for PR body file")
+    except GuardError:
+        return None
+    root = proc.stdout.strip() if proc.returncode == 0 and proc.stdout else ""
+    return root or None
+
+
+def _pr_body_path_proven(path: str, cwd_stable: bool) -> bool:
+    """P6.1: `body=@<путь>` — обычный файл внутри `<корень>/.overgate-runtime/`.
+
+    Путь относительный, начинается с `.overgate-runtime/`, без `..`, `.`, пустых
+    сегментов и обратной косой черты; команда не меняет рабочий каталог. После
+    `realpath` файл обязан остаться внутри `.overgate-runtime` корня репозитория
+    (симлинк наружу — блок) и быть обычным файлом. `@-` (stdin) допускается.
+    Подмена файла после проверки не закрывается: gh читает файл сам.
+    """
+
+    if path == "-":
+        return True
+    if not cwd_stable or not path or "\\" in path or os.path.isabs(path) or ":" in path:
+        return False
+    parts = path.split("/")
+    if len(parts) < 2 or parts[0] != _GH_PR_PATCH_RUNTIME:
+        return False
+    if any(part in ("", ".", "..") for part in parts[1:]):
+        return False
+    root = _repository_root()
+    if root is None:
+        return False
+    try:
+        runtime = os.path.realpath(os.path.join(root, _GH_PR_PATCH_RUNTIME))
+        target = os.path.realpath(os.path.join(os.getcwd(), path))
+        if target == runtime or os.path.commonpath([runtime, target]) != runtime:
+            return False
+        return stat.S_ISREG(os.stat(target).st_mode)
+    except (OSError, ValueError):
+        return False
+
+
+def _gh_api_pr_patch_index(
+    args: Sequence[str], positions: Sequence[int], tail: Sequence[str],
+    raw_tail: Sequence | None, cwd_stable: bool,
+) -> int | None:
+    """P6.1: индекс endpoint в `tail`, если доказан PATCH только title/body PR.
+
+    Условия (все обязательны): сырые слова прямого вызова без динамики; перед `api`
+    и в хвосте нет глобальных опций gh; каждое указание метода — PATCH; endpoint
+    ровно `repos/<owner>/<repo>/pulls/<номер>`; поля только `title`/`body` через
+    `-f`/`-F`/`--raw-field`/`--field`; `body=@путь` только у `-F`/`--field` и только
+    из `.overgate-runtime/`; иных опций, кроме `--jq`/`-q`, нет. Иначе None.
+    """
+
+    if raw_tail is None or not args or args[0] != "api":
+        return None
+    if list(positions) != list(range(1, len(args))):
+        return None
+    if any(_gh_word_dynamic(word) for word in raw_tail):
+        return None
+    methods: List[str] = []
+    fields: List[tuple[bool, str]] = []
+    endpoint_index: int | None = None
+    index = 0
+    while index < len(tail):
+        word = tail[index]
+        if word in ("-X", "--method", "-f", "-F", "--raw-field", "--field", "--jq", "-q"):
+            if index + 1 >= len(tail):
+                return None
+            value = tail[index + 1]
+            if word in ("-X", "--method"):
+                methods.append(value)
+            elif word in ("-f", "-F", "--raw-field", "--field"):
+                fields.append((word in ("-F", "--field"), value))
+            index += 2
+            continue
+        if word.startswith("--method="):
+            methods.append(word.split("=", 1)[1])
+        elif word.startswith(("--raw-field=", "--field=")):
+            fields.append((word.startswith("--field="), word.split("=", 1)[1]))
+        elif word.startswith("-X") and len(word) > 2:
+            methods.append(word[2:])
+        elif word.startswith(("-f", "-F")) and len(word) > 2:
+            fields.append((word.startswith("-F"), word[2:]))
+        elif word.startswith("--jq="):
+            pass
+        elif word.startswith("-"):
+            return None
+        elif endpoint_index is None:
+            endpoint_index = index
+        else:
+            return None
+        index += 1
+    if endpoint_index is None or not methods:
+        return None
+    if any(method.upper() != "PATCH" for method in methods):
+        return None
+    match = _GH_PR_PATCH_ENDPOINT.fullmatch(tail[endpoint_index])
+    if match is None or {match.group(1), match.group(2)} & {".", ".."}:
+        return None
+    for typed, field in fields:
+        key, separator, value = field.partition("=")
+        if not separator or key not in _GH_PR_PATCH_FIELDS:
+            return None
+        if typed and value.startswith("@"):
+            if key != "body" or not _pr_body_path_proven(value[1:], cwd_stable):
+                return None
+    return endpoint_index
+
+
 def _literal_gh_mutation_candidate(words: Sequence[str]) -> bool:
     """Apply direct gh semantics to literal gh argv embedded in carriers."""
 
@@ -1067,6 +1242,8 @@ def _literal_gh_mutation_candidate(words: Sequence[str]) -> bool:
                 if "mergepullrequest" in low or "enablepullrequestautomerge" in low:
                     return True
                 if _is_graphql_endpoint(endpoint) and opaque_body:
+                    return True
+                if _gh_api_pulls_non_get(endpoint, tail):
                     return True
         except GuardError:
             return True
@@ -1099,8 +1276,15 @@ def _gh_method_is_mutating(args: Sequence[str]) -> bool:
     return False
 
 
-def _check_gh(args: Sequence[str], raw_words: Sequence | None = None) -> str | None:
-    """Семантика gh. `raw_words` — сырые слова argv (P1), только для прямого вызова."""
+def _check_gh(
+    args: Sequence[str], raw_words: Sequence | None = None, *,
+    pr_patch_allowed: bool = False, cwd_stable: bool = False,
+) -> str | None:
+    """Семантика gh. `raw_words` — сырые слова argv (P1), только для прямого вызова.
+
+    `pr_patch_allowed` — вызов прямой и верхнего уровня (не носитель, не alias, не
+    `sh -c`), поэтому к нему применимо P6.1; `cwd_stable` — в команде нет `cd`/`pushd`.
+    """
 
     subcommand, positions = _gh_subcommand_positions(args)
     tail = [args[position] for position in positions]
@@ -1142,7 +1326,14 @@ def _check_gh(args: Sequence[str], raw_words: Sequence | None = None) -> str | N
         dynamic = [_gh_word_dynamic(word) for word in raw_tail]
     else:
         dynamic = [parser._is_dynamic(word) for word in tail]
-    if any(dynamic) and _gh_api_get_proven(tail, raw_tail):
+    pr_patch_index = (
+        _gh_api_pr_patch_index(args, positions, tail, raw_tail, cwd_stable)
+        if pr_patch_allowed else None
+    )
+    if pr_patch_index is not None:
+        # P6.1: доказанный PATCH title/body PR; литеральные проверки ниже действуют дальше.
+        endpoint, opaque_body = tail[pr_patch_index], False
+    elif any(dynamic) and _gh_api_get_proven(tail, raw_tail):
         # P4: доказанный GET; литеральные проверки ниже действуют дальше.
         endpoint, opaque_body = tail[dynamic.index(True)], False
     else:
@@ -1165,6 +1356,9 @@ def _check_gh(args: Sequence[str], raw_words: Sequence | None = None) -> str | N
     )
     if protected_api and _gh_method_is_mutating(tail):
         return "GitHub API mutation of protected branch is forbidden"
+    # P6.0 — после литеральных проверок, чтобы их причины не менялись (AC3).
+    if pr_patch_index is None and _gh_api_pulls_non_get(endpoint, tail):
+        return _GH_PR_NON_GET_REASON
     return None
 
 
@@ -1292,6 +1486,7 @@ def _check_words(
     depth: int = 0,
     alias_shell: bool = False,
     raw_words: Sequence | None = None,
+    cwd_changes: bool = True,
 ) -> str | None:
     leading_env = _leading_assignments(words)
     merged_git_env = dict(os.environ if git_env is None else git_env)
@@ -1390,7 +1585,11 @@ def _check_words(
             depth=depth,
         )
     if executable == "gh":
-        return _check_gh(args, raw_words[1:] if raw_words is not None else None)
+        return _check_gh(
+            args, raw_words[1:] if raw_words is not None else None,
+            pr_patch_allowed=raw_words is not None and depth == 0 and not alias_shell,
+            cwd_stable=not cwd_changes,
+        )
 
     # Opaque executable may interpret its argv as code. Reuse the commit
     # classifier's single-source list of commands known to consume operands as
@@ -1463,10 +1662,16 @@ def _check_command(
     # её интерпретацию проверкой каждого сегмента в исходном Git-контексте.
     if alias_shell and (len(segments) != 1 or parser._arithmetic_spans(command)):
         raise GuardError("compound shell alias cannot prove stable Git context")
+    # P6.1: относительный путь тела PR проверяется от каталога guard; любая смена
+    # каталога в команде (`cd`, `pushd`, `popd` в любом сегменте) отменяет доказательство.
+    cwd_changes = any(
+        _basename(word) in _CWD_CHANGING_COMMANDS for segment, _ in segments for word in segment
+    )
     for segment, raw_words in segments:
         reason = _check_words(segment, git_env=git_env, git_cwd=git_cwd,
                               git_context_override=git_context_override, depth=depth,
-                              alias_shell=alias_shell, raw_words=raw_words)
+                              alias_shell=alias_shell, raw_words=raw_words,
+                              cwd_changes=cwd_changes)
         if reason:
             return reason
     return None

@@ -56,6 +56,8 @@ GREEN = [
     "rm scripts/diag-commit-tier-windows.sh",
     # Чтение GitHub API с endpoint в двойных кавычках (P4); гейт коммита — ordinary.
     'for n in 1 2; do gh api "repos/O/R/pulls/$n" --jq .title; done',
+    # P6.1 (AC11): тело PR из файла `.overgate-runtime/` фикстуры — PATCH title/body.
+    "gh api -X PATCH repos/O/R/pulls/31 -F body=@.overgate-runtime/b.md",
 ]
 
 # O6: guard пропускает (P1/P4), гейт коммита по-прежнему блокирует (R1 вне scope).
@@ -86,6 +88,9 @@ class DispatcherFalseBlocks(unittest.TestCase):
         verifier = cls.tree / ".agents" / "project" / "verify.sh"
         verifier.write_text('#!/bin/sh\nprintf called > "$OVERGATE_SUITE_MARKER"\nexit 7\n',
                             encoding="utf-8", newline="\n")
+        runtime = cls.tree / ".overgate-runtime"
+        runtime.mkdir()
+        (runtime / "b.md").write_text("body\n", encoding="utf-8", newline="\n")
         cls.aux = Path(tempfile.mkdtemp(prefix="overgate-false-blocks-"))
         cls.log = cls.aux / "launch.log"
         cls.marker = cls.aux / "suite-called"

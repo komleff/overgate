@@ -413,6 +413,91 @@ expect_allow "literal --hostname with GET" "gh api --hostname github.com repos/O
 expect_allow "literal --hostname with quoted dynamic endpoint" \
   'gh api --hostname github.com "repos/O/R/pulls/$n" --jq .title'
 
+# --- P6 (план v0.12, ADR §3.41, AC11): PATCH только title/body литерального PR -------
+# Путь тела проверяется от рабочего каталога команды, поэтому кейсы идут в отдельном
+# временном репозитории с `.overgate-runtime/b.md`, `.env` и симлинком наружу.
+P6_REPO="$GUARD_TEST_TMP/p6-repo"
+git init -q "$P6_REPO"
+mkdir -p "$P6_REPO/.overgate-runtime"
+printf 'body\n' > "$P6_REPO/.overgate-runtime/b.md"
+printf 'SECRET=x\n' > "$P6_REPO/.env"
+ln -s ../.env "$P6_REPO/.overgate-runtime/s"
+p6_rc() { (cd "$P6_REPO" && payload "$1" | "$RUNNER" "$HOOK" 2>&1); }
+p6_allow() {
+  local name="$1" command="$2" out rc
+  out="$(p6_rc "$command")"; rc=$?
+  if [ "$rc" -eq 0 ]; then printf 'PASS allow P6: %s\n' "$name"; pass=$((pass+1))
+  else printf 'FAIL expected allow P6: %s (rc=%s, out=%s)\n' "$name" "$rc" "$out" >&2; fail=$((fail+1)); fi
+}
+p6_block() {
+  local name="$1" command="$2" out rc
+  out="$(p6_rc "$command")"; rc=$?
+  if [ "$rc" -eq 2 ]; then printf 'PASS block P6: %s\n' "$name"; pass=$((pass+1))
+  else printf 'FAIL expected block P6: %s (rc=%s, out=%s)\n' "$name" "$rc" "$out" >&2; fail=$((fail+1)); fi
+}
+P6_PR="gh api -X PATCH repos/O/R/pulls/31"
+# Allow.
+p6_allow "body from runtime file" "gh api -X PATCH repos/O/R/pulls/31 -F body=@.overgate-runtime/b.md"
+p6_allow "--method title and body file" "gh api --method PATCH repos/O/R/pulls/31 -f title=x -F body=@.overgate-runtime/b.md"
+p6_allow "--method= raw body with jq" "gh api --method=PATCH repos/O/R/pulls/31 --raw-field body=x --jq .html_url"
+p6_allow "-XPATCH --field=title" "gh api -XPATCH repos/O/R/pulls/31 --field=title=x"
+p6_allow "lowercase method" "gh api -X patch repos/O/R/pulls/31 -f title=x"
+p6_allow "body from stdin" "gh api -X PATCH repos/O/R/pulls/31 -F body=@-"
+# Block, P6.0: не-GET для pulls в любом написании метода.
+p6_block "P6.0 --method PATCH state" "gh api --method PATCH repos/O/R/pulls/31 -f state=closed"
+p6_block "P6.0 --method= PATCH base" "gh api --method=PATCH repos/O/R/pulls/31 -f base=main"
+p6_block "P6.0 --method PATCH maintainer" "gh api --method PATCH repos/O/R/pulls/31 -F maintainer_can_modify=false"
+p6_block "P6.0 --method DELETE" "gh api --method DELETE repos/O/R/pulls/31"
+p6_block "P6.0 --method PUT title" "gh api --method PUT repos/O/R/pulls/31 -f title=x"
+p6_block "P6.0 normalized endpoint" "gh api --method PATCH repos/O/R/pull%73/31 -f base=main"
+# Block, только прямой вызов.
+p6_block "xargs -X PATCH" "echo -f state=closed | xargs gh api -X PATCH repos/O/R/pulls/31 -f title=x"
+p6_block "xargs --method PATCH" "echo -f state=closed | xargs gh api --method PATCH repos/O/R/pulls/31 -f title=x"
+p6_block "env wrapper" "env gh api -X PATCH repos/O/R/pulls/31 -f title=x"
+p6_block "parallel carrier" "parallel gh api -X PATCH repos/O/R/pulls/31 -f title=x ::: -fstate=closed"
+# Block, метод.
+p6_block "PATCH then DELETE" "gh api -X PATCH -X DELETE repos/O/R/pulls/31 -f title=x"
+p6_block "PATCH then --method=PUT" "gh api -X PATCH --method=PUT repos/O/R/pulls/31 -f title=x"
+p6_block "-XPATCHX" "gh api -XPATCHX repos/O/R/pulls/31 -f title=x"
+# Block, endpoint.
+for endpoint in /repos/O/R/pulls/31 https://api.github.com/repos/O/R/pulls/31 repos/O/R/pulls/31/ \
+    repos/../R/pulls/31 repos/O/R%2Fx/pulls/31 'repos/O/R/pulls/31#x' repos/O/R/pulls/0031; do
+  p6_block "endpoint $endpoint" "gh api -X PATCH '$endpoint' -f title=x"
+done
+# Block, поля.
+for field in "-f 'title[]=x'" "-f 'body[a]=x'" "-fstate=closed" "--raw-field=state=closed" "--field=base=main"; do
+  p6_block "field $field" "$P6_PR $field"
+done
+# Block, путь тела.
+for body in /etc/hostname ../x .env .overgate-runtime/../.env; do
+  p6_block "body path $body" "$P6_PR -F body=@$body"
+done
+# Git Bash на Windows без права на симлинки копирует файл вместо ссылки: тогда кейса нет.
+if [ -L "$P6_REPO/.overgate-runtime/s" ]; then
+  p6_block "body path symlink outside runtime" "$P6_PR -F body=@.overgate-runtime/s"
+else
+  printf 'SKIP P6: symlink outside runtime (симлинки недоступны)\n'
+fi
+p6_block "cd before body file" "cd /tmp && gh api -X PATCH repos/O/R/pulls/31 -F body=@.overgate-runtime/b.md"
+# Block, как на main.
+p6_block "-X PATCH state" "$P6_PR -f state=closed"
+p6_block "-X PATCH base" "$P6_PR -f base=main"
+p6_block "-X PATCH maintainer" "$P6_PR -F maintainer_can_modify=false"
+p6_block "-X PATCH title and state" "$P6_PR -f title=x -f state=closed"
+p6_block "-X PATCH input" "$P6_PR --input b.json"
+p6_block "-X PATCH override header" "$P6_PR -H 'X-HTTP-Method-Override: PUT' -f title=x"
+p6_block "-X PATCH dynamic endpoint" 'gh api -X PATCH "repos/O/R/pulls/$n" -f title=x'
+p6_block "-X PATCH merge path" "gh api -X PATCH repos/O/R/pulls/31/merge -f title=x"
+p6_block "-X PATCH issues" "gh api -X PATCH repos/O/R/issues/31 -f body=x"
+p6_block "-X PATCH protected ref" "gh api -X PATCH repos/O/R/git/refs/heads/main -f sha=x"
+p6_block "-X PATCH dynamic body path" "$P6_PR -F body=@\$f"
+p6_block "-X PATCH with -R" "$P6_PR -R o/r -f title=x"
+p6_block "-X PATCH arithmetic number" 'gh api -X PATCH repos/O/R/pulls/$((31)) -f title=x'
+p6_block "-X PUT title" "gh api -X PUT repos/O/R/pulls/31 -f title=x"
+p6_block "-X PATCH query" "gh api -X PATCH repos/O/R/pulls/31?x=1 -f title=x"
+p6_block "-X PATCH placeholders" "gh api -X PATCH repos/{owner}/{repo}/pulls/31 -f title=x"
+p6_block "pr merge" "gh pr merge 31"
+
 # G-2: `--version` и терминальный `-h` завершают git и подкоманду не запускают.
 # `--help` остаётся блоком — с ним git открывает просмотрщик справки из
 # конфигурации. `-h` с остатком ведёт себя так же и тоже остаётся блоком.
