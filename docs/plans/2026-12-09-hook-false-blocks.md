@@ -1,7 +1,7 @@
 ---
 title: "Ложные блокировки read-only команд в commit-гейте и repository-mutation guard"
 status: ready
-version: "0.11"
+version: "0.12"
 date: 2026-12-09
 tags: [overgate, hooks, guard, false-positive, critical]
 related:
@@ -221,17 +221,35 @@ v0.11 (решение оператора 2026-12-11): узкое разреше�
 простые шаги, вынести скрипт в файл и запустить его по пути; для коммита — явный
 `git commit`. Тексты прочих отказов guard не меняются (уменьшение scope, A5).
 
-**P6. Узкое разрешение PATCH заголовка/описания PR (v0.11, решение оператора 2026-12-11,
-ADR §3.41).** Guard пропускает `gh api` с методом PATCH (`-X PATCH`, `-XPATCH`,
-`--method PATCH`, `--method=PATCH`) только при всех условиях:
-- endpoint литеральный и ровно `repos/<owner>/<repo>/pulls/<число>` — без хвоста, query,
-  `{…}`, без схемы и хоста;
+**P6. Узкое разрешение PATCH заголовка/описания PR (v0.12, решение оператора 2026-12-11,
+ADR §3.41).**
+
+*P6.0 — ужесточение (P6-1 Plan Review, связь с U2-u1zol).* Для endpoint вида
+`repos/…/pulls/…` (в любой записи, включая ведущий `/`, схему и хост) guard проверяет метод
+во **всех** написаниях — `-X M`, `-XM`, `--method M`, `--method=M`, без учёта регистра — и
+блокирует любой не-GET, кроме случая P6.1. Сейчас `--method PATCH … -f state=closed` и
+`--method DELETE repos/O/R/pulls/31` проходят на `main` и ветке — это закрывается.
+
+*P6.1 — разрешение.* Guard пропускает PATCH только при всех условиях:
+- **прямой вызов** (P6-2): исполняемый файл сегмента после снятия префиксов — `gh`, и
+  `_check_gh` получил сырые слова; через `xargs`, `parallel`, `env`/`command`/`exec`/
+  `nohup`/`sudo`/`time`, alias, непрозрачный носитель — прежний блок;
 - сегмент проходит `_raw_text_is_exact` (нет динамики, затёртых диапазонов, подстановок);
-- поля только `title`/`body` через `-f`/`-F`/`--raw-field`/`--field`, включая `--field=…`
-  и `body=@<литеральный путь>`; любое иное поле → block;
-- нет `--input`, `-H`/`--header`, `-R`/`--repo`/`--hostname`, `--paginate`, иных опций, кроме
-  `--jq`/`-q` с литеральным значением.
-Иначе — прежний отказ «gh api method is not GET». Классификатор не меняется.
+- **метод**: каждое вхождение `-X`/`--method` в любой форме равно `PATCH` (регистр не
+  важен); иное значение или смешение — block;
+- **endpoint** — литеральный и ровно `repos/<owner>/<repo>/pulls/<номер>`: `owner`/`repo` —
+  `[A-Za-z0-9._-]+`, кроме `.` и `..`; `номер` — `[1-9][0-9]*`; без ведущего `/`, схемы,
+  хоста, хвоста `/`, `?`, `#`, `%`, `{…}`;
+- **поля**: ключ точно `title` или `body`, через `-f`/`-F`/`--raw-field`/`--field` (раздельно
+  и через `=`, в том числе слитно `-ftitle=x`); формы `title[]`, `body[a]`, иной ключ →
+  block;
+- **`body=@<путь>`** (только у `-F`/`--field`) — путь относительный, внутри
+  `.overgate-runtime/`, без `..` и без абсолютного пути (как у trusted publisher,
+  `.claude/rules/large-payloads.md`); иначе block; `@-` (stdin) допускается;
+- нет `--input`, `-H`/`--header`, `-R`/`--repo`/`--hostname`, `--paginate`, `--slurp`, иных
+  опций, кроме `--jq`/`-q` с литеральным значением.
+Иначе — прежний отказ. Классификатор не меняется. Область: PR в любом репозитории, к
+которому у сессии есть доступ; меняются только `title`/`body`.
 
 ## 3. Scope
 
@@ -396,11 +414,28 @@ Windows зелёный на final HEAD.
   `gh api "repos/O/R/pulls/$n" -XPUT`; `n='1/merge -X PUT'; gh api repos/O/R/pulls/$n`;
   `gh api --method DELETE "repos/{owner}/{repo}/git/refs/heads/{branch}"`.
 
-**AC11 — P6 (v0.11).** Guard allow:
+**AC11 — P6 (v0.12).** Guard allow:
 `gh api -X PATCH repos/O/R/pulls/31 -F body=@.overgate-runtime/b.md`;
-`gh api --method PATCH repos/O/R/pulls/31 -f title=x -F body=@b.md`;
+`gh api --method PATCH repos/O/R/pulls/31 -f title=x -F body=@.overgate-runtime/b.md`;
 `gh api --method=PATCH repos/O/R/pulls/31 --raw-field body=x --jq .html_url`;
-`gh api -XPATCH repos/O/R/pulls/31 --field=title=x`.
+`gh api -XPATCH repos/O/R/pulls/31 --field=title=x`; `gh api -X patch repos/O/R/pulls/31 -f title=x`;
+`gh api -X PATCH repos/O/R/pulls/31 -F body=@-`.
+Guard block, P6.0 (RED на `main`): `gh api --method PATCH repos/O/R/pulls/31 -f state=closed`;
+`gh api --method=PATCH repos/O/R/pulls/31 -f base=main`;
+`gh api --method PATCH repos/O/R/pulls/31 -F maintainer_can_modify=false`;
+`gh api --method DELETE repos/O/R/pulls/31`; `gh api --method PUT repos/O/R/pulls/31 -f title=x`.
+Guard block, прямой вызов: `echo -f state=closed | xargs gh api -X PATCH repos/O/R/pulls/31 -f title=x`;
+то же с `--method PATCH`; `env gh api -X PATCH repos/O/R/pulls/31 -f title=x`;
+`parallel gh api -X PATCH repos/O/R/pulls/31 -f title=x ::: -fstate=closed`.
+Guard block, метод: `gh api -X PATCH -X DELETE repos/O/R/pulls/31 -f title=x`;
+`gh api -X PATCH --method=PUT repos/O/R/pulls/31 -f title=x`; `gh api -XPATCHX repos/O/R/pulls/31 -f title=x`.
+Guard block, endpoint: `/repos/O/R/pulls/31`; `https://api.github.com/repos/O/R/pulls/31`;
+`repos/O/R/pulls/31/`; `repos/../R/pulls/31`; `repos/O/R%2Fx/pulls/31`; `repos/O/R/pulls/31#x`;
+`repos/O/R/pulls/0031` (каждый с `-X PATCH … -f title=x`).
+Guard block, поля: `-f 'title[]=x'`; `-f 'body[a]=x'`; `-fstate=closed`; `--raw-field=state=closed`;
+`--field=base=main` (каждый с `gh api -X PATCH repos/O/R/pulls/31`).
+Guard block, путь тела: `-F body=@/etc/hostname`; `-F body=@../x`; `-F body=@.env`;
+`-F body=@.overgate-runtime/../.env` (каждый с `gh api -X PATCH repos/O/R/pulls/31`).
 Guard block (как на `main`): `gh api -X PATCH repos/O/R/pulls/31 -f state=closed`;
 `… -f base=main`; `… -F maintainer_can_modify=false`; `… -f title=x -f state=closed`;
 `gh api -X PATCH repos/O/R/pulls/31 --input b.json`; `… -H 'X-HTTP-Method-Override: PUT' -f title=x`;
