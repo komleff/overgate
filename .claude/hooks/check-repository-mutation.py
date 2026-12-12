@@ -670,6 +670,29 @@ def _push_require_static_value(option: str, value: str, shown: str) -> None:
     raise _push_dynamic_error(f"option value {_display_word(shown)}")
 
 
+def _push_strip_redirects(tail: Sequence[str]) -> List[str]:
+    """Code Review PR #35, B1: перенаправление и его цель bash убирает из argv git.
+
+    Иначе `git push origin 2>&1` выглядел как push с refspec `2`, `>&`, `1`, и проверка
+    текущей ветки для push без refspec не выполнялась. Цифра перед оператором считается
+    номером дескриптора: так refspec только пропадает, и решение «refspec пуст»
+    принимается строже (fail-closed).
+    """
+
+    result: List[str] = []
+    index = 0
+    while index < len(tail):
+        word = tail[index]
+        if any(char in "<>" for char in word) and set(word) <= _REDIRECT_CHARS:
+            if result and result[-1].isdigit():
+                result.pop()
+            index += 2
+            continue
+        result.append(word)
+        index += 1
+    return result
+
+
 def _push_has_unquoted_multiword(tail: Sequence[str]) -> bool:
     """Q2/R3, R3b: неквотированная динамика любого вида, кроме арифметики (она даёт
     одно слово), — неизвестное число слов argv."""
@@ -983,7 +1006,15 @@ def _check_git_once(
             return "force refspec push is forbidden for AI agents"
         if "--delete" in lowered or "-d" in lowered:
             return "remote branch deletion is forbidden for AI agents"
+        # R1 проверяет argv как его видит токенизатор, с контекстом кавычек; разбор
+        # refspec ниже — без перенаправлений (Code Review PR #35, B1).
+        argv_tail = tail
+        tail = _push_strip_redirects(tail)
+        positionals, explicit_repo = _push_positionals(tail)
         refspecs = _push_refspecs(tail)
+        # B2: первый позиционный аргумент git берёт как repository даже при `--repo`, и
+        # refspec — остальные. Оба разбора проверяются (fail-closed).
+        refspec_variants = [refspecs] + ([positionals[1:]] if explicit_repo else [])
         # Q2/R3, R3b (план P0): при неквотированной динамике (кроме арифметики) число
         # слов неизвестно (`-o $(echo 1 origin) HEAD:main`, `-o $X HEAD:main`), и первый
         # литеральный позиционный аргумент remote не считается: проверяется каждый.
@@ -995,15 +1026,20 @@ def _check_git_once(
         # through `--repo[=]` and the first positional is already a refspec.
         if any(token.startswith(":") and len(token) > 1 for token in candidates):
             return "remote branch deletion refspec is forbidden for AI agents"
+        # B3: шаблонный (`refs/heads/*:refs/heads/*`) и matching (`:`) refspec отправляют
+        # все ветки, как `--all`/`--branches`.
+        if any("*" in token or token.lstrip("+") == ":" for token in candidates):
+            return "pattern or matching refspec push is forbidden for AI agents"
         for token in candidates:
             if _is_protected_push_ref(token):
                 return f"direct update of protected branch via git push is forbidden: {token}"
         # R1 (план push): значение remote/refspec, известное только при запуске, не
         # доказано. Прежние литеральные причины выше сохраняются.
-        _push_require_static(tail, shape_words)
+        _push_require_static(argv_tail, shape_words)
         head_refs = [token for token in refspecs if _push_ref_is_head(token)]
-        if head_refs or not refspecs:
-            if context_changed and not refspecs:
+        no_refspec = any(not variant for variant in refspec_variants)
+        if head_refs or no_refspec:
+            if context_changed and no_refspec:
                 return "git push under overridden git context cannot prove protected-branch safety"
             # R2: ветку guard читает в своём каталоге до запуска команды. Доказательство —
             # отдельный литеральный `git push` (соседи только git add/commit/status).
@@ -1024,7 +1060,39 @@ def _check_git_once(
                 return "git push from protected branch is forbidden for AI agents"
     if subcommand == "update-ref" and any(_is_protected_ref(item) for item in tail):
         return "local protected ref mutation is forbidden for AI agents"
+    # Code Review PR #35, B4: ветка-символическая ссылка на защищённую ветку
+    # (`git symbolic-ref refs/heads/alias refs/heads/main && git push origin alias`) —
+    # push такой ветки git отправляет в её цель. `HEAD` — обычное переключение ветки.
+    if subcommand == "symbolic-ref":
+        operands = _symbolic_ref_operands(tail)
+        if (
+            len(operands) >= 2
+            and operands[0].upper() != "HEAD"
+            and _is_protected_push_ref(operands[1])
+        ):
+            return "local protected ref mutation is forbidden for AI agents"
     return None
+
+
+def _symbolic_ref_operands(tail: Sequence[str]) -> List[str]:
+    """Операнды `git symbolic-ref` без опций (`-m <причина>` занимает значение)."""
+
+    operands: List[str] = []
+    index = 0
+    while index < len(tail):
+        word = tail[index]
+        if word == "--":
+            operands.extend(tail[index + 1 :])
+            break
+        if word == "-m":
+            index += 2
+            continue
+        if word.startswith("-"):
+            index += 1
+            continue
+        operands.append(word)
+        index += 1
+    return operands
 
 
 def _gh_subcommand(args: Sequence[str]) -> tuple[str | None, List[str]]:

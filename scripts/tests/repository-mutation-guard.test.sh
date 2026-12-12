@@ -239,7 +239,6 @@ expect_block "dynamic git config spec" 'git -c "$CONFIG" commit -m x'
 expect_block "unresolved --config-env exec key" "git --config-env=core.editor=U2_GUARD_TEST_UNSET_EDITOR commit"
 
 expect_allow "working branch push" "git push origin pipeline/phase2-cross-agent-core"
-expect_allow "push --repo working refspec" "git push --repo=origin HEAD:pipeline/phase2-cross-agent-core"
 expect_allow "env python safe" 'env python3 -c "print(\"safe\")"'
 expect_allow "heredoc data stays inert" "$HEREDOC_DATA"
 expect_allow "shell long option safe -c" "bash --norc -c 'printf safe'"
@@ -1083,6 +1082,30 @@ w_block "AC1 K1 assign then @P" 'git push -o "${X:=\$(git checkout -q main)}" -o
 w_block "AC1 K1 assign then arithmetic" 'git push -o "${X:=a[\$(git checkout -q main)0]}" -o "$((X))" origin HEAD' "$PUSH_DYN"
 w_block "AC1 K1 array index" 'git push -o "${a[X]}" origin HEAD' "$PUSH_DYN"
 
+# Code Review PR #35 на 8bf5d43 (RED rc=0 на 8bf5d43 и eb48a5a).
+# B1: перенаправление и его цель — не refspec; push без refspec на `main` — block.
+m_block() { p1_expect "$P1_MAIN" "$1" 2 "$2" "${3-}"; }
+m_block "CR35 B1 origin 2>&1 on main" 'git push origin 2>&1'
+m_block "CR35 B1 bare 2>&1 on main" 'git push 2>&1'
+m_block "CR35 B1 bare >/dev/null on main" 'git push >/dev/null'
+m_block "CR35 B1 origin > /dev/null on main" 'git push origin > /dev/null'
+m_block "CR35 B1 bare 2>/dev/null on main" 'git push 2>/dev/null'
+m_block "CR35 B1 origin 2>err.txt on main" 'git push origin 2>err.txt'
+m_block "CR35 B1 origin &>/dev/null on main" 'git push origin &>/dev/null'
+m_block "CR35 B1 origin </dev/null on main" 'git push origin </dev/null'
+m_block "CR35 B1 -u origin 2>&1 >/dev/null on main" 'git push -u origin 2>&1 >/dev/null'
+# B2: первый позиционный аргумент приоритетнее `--repo` — refspec может быть пуст.
+m_block "CR35 B2 --repo= then remote on main" 'git push --repo=origin origin'
+m_block "CR35 B2 --repo then remote on main" 'git push --repo origin origin'
+# B3: шаблонный и matching-refspec — как `--all`/`--branches`.
+w_block "CR35 B3 pattern all heads" "git push origin 'refs/heads/*:refs/heads/*'"
+w_block "CR35 B3 pattern src only" "git push origin 'refs/heads/*'"
+w_block "CR35 B3 pattern *:*" "git push origin '*:*'"
+w_block "CR35 B3 pattern into ma*" "git push origin 'feature/*:refs/heads/ma*'"
+w_block "CR35 B3 matching refspec" 'git push origin :'
+# B4: символическая ссылка-ветка на защищённую ветку в той же команде.
+w_block "CR35 B4 symbolic-ref alias to main" 'git symbolic-ref refs/heads/alias refs/heads/main && git push origin alias'
+
 # AC2: allow (B3: HEAD/@ — в репозитории на рабочей ветке).
 w_allow "AC2 literal branch" 'git push -u origin feature/x'
 w_allow "AC2 HEAD on working branch" 'git push origin HEAD'
@@ -1096,6 +1119,11 @@ w_allow "AC2 dry-run" 'git push --dry-run origin feature/x'
 w_allow "AC2 quoted option value with literal refspec" 'git push -o "$X" origin feature/x'
 w_allow "AC2 bare push on working branch" 'git push'
 w_allow "AC2 HEAD with allowed redirects" 'git push origin HEAD >/dev/null 2>&1'
+# Регрессия allow частых форм (Code Review PR #35).
+w_allow "CR35 -u HEAD with allowed redirects" 'git push -u origin HEAD >/dev/null 2>&1'
+w_allow "CR35 bare push 2>&1 on working branch" 'git push 2>&1'
+w_allow "CR35 --repo literal refspec (was push --repo working refspec)" 'git push --repo=origin HEAD:pipeline/phase2-cross-agent-core'
+w_allow "CR35 symbolic-ref HEAD alone" 'git symbolic-ref HEAD refs/heads/feature/x'
 w_block "AC2 delete stays blocked" 'git push origin --delete feature/x'
 
 # AC3: смена ожидания по плану push AC3 — было allow, становится block.

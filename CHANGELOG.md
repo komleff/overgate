@@ -35,6 +35,10 @@
   `git push -u origin HEAD`. `HEAD`/`@` и push без refspec проверяются по текущей ветке
   только в полностью литеральной команде, где push — единственный `git push`, а соседи —
   литеральные `git add`/`git commit`/`git status`; detached HEAD — отказ.
+  Перенаправление и его цель не считаются refspec (`git push origin 2>&1` на `main` —
+  push без refspec), при `--repo` проверяется и разбор, где первый позиционный аргумент —
+  repository; шаблонный (`'refs/heads/*:refs/heads/*'`) и matching (`:`) refspec — отказ,
+  как `--all`; `git symbolic-ref refs/heads/<ветка> refs/heads/main` — отказ, как `update-ref`.
 
 ### Changed (allow → block)
 
