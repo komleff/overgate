@@ -994,7 +994,15 @@ _IMPLICIT_ASSIGNERS = frozenset({"select", "coproc", "eval", "pushd", "popd"})
 _DECLARATION_BUILTINS = frozenset({"declare", "typeset", "local", "export", "readonly"})
 # Обёртки, после которых идёт обычная команда (`time read n`, `command read n`).
 _PREFIX_WRAPPERS = frozenset({"builtin", "command", "exec", "nohup", "time", "nice", "!"})
-_SHELL_INTERPRETERS = frozenset({"bash", "sh", "dash", "zsh", "ksh"})
+# Правило A (план v0.5.4): слово с таким basename в любой позиции — запуск интерпретатора.
+_SHELL_INTERPRETERS = frozenset({"bash", "sh", "dash", "zsh", "ksh", "mksh", "busybox"})
+# Программы, которые сами передают строку оболочке (`script -c`, `su -c`, `watch`,
+# `flock -c`, `parallel`): для правила A это тоже запуск интерпретатора.
+_SHELL_LAUNCHERS = frozenset({"script", "su", "runuser", "sg", "watch", "flock", "parallel"})
+# Опции интерпретатора со значением отдельным словом (B9).
+_SHELL_VALUE_LONG_OPTIONS = frozenset({"--rcfile", "--init-file"})
+# Значение присваивания без этих символов — литерал: подстановку исполнить не может.
+_UNVERIFIED_VALUE_CHARS = set("$`\\[*?")
 _NAME_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _INTEGER_LITERAL = re.compile(r"[+-]?[0-9]+")
 _ARITHMETIC_OPERATOR_CHARS = set("+-*/%<>=!&|^~?:,() \t\n")
@@ -1005,6 +1013,14 @@ _INDIRECT_TRIGGERS = re.compile(
     r"|\b(?:PS4|PROMPT_COMMAND|BASH_ENV|ENV|let|declare|typeset|local|printf|read|mapfile"
     r"|readarray|getopts|RANDOM|SRANDOM|OPTIND|HISTCMD|BASHPID)\b"
 )
+# B (план v0.5.4): признаки S1–S3 в payload `-c`, here-string или here-doc
+# интерпретатора, который не является литералом в одинарных кавычках.
+_PAYLOAD_TRIGGERS = re.compile(
+    _INDIRECT_TRIGGERS.pattern
+    + r"|\[|\b(?:test|unset|wait|export|readonly|for|select|eval|source)\b"
+)
+# E (план v0.5.4): при отказе токенизатора — ещё и любой `$` и обратная кавычка.
+_UNPARSED_TRIGGERS = re.compile(_PAYLOAD_TRIGGERS.pattern + r"|[$`]")
 
 
 class _IndirectFinding(Exception):
@@ -1068,6 +1084,18 @@ class _IndirectAnalysis:
         self.sinks: List[str] = []
         self.global_doubt = False
         self.children: List[str] = []  # тексты кода, исполняемые с этой таблицей
+        # Правило A (план v0.5.4): непроверенное присваивание или присваивание S1 и запуск
+        # интерпретатора в той же команде — блок независимо от точного анализа.
+        self.unverified: List[str] = []
+        self.interpreter: List[str] = []
+
+    def mark_unverified(self, reason: str) -> None:
+        self.unverified.append(reason)
+
+    def unverified_state(self) -> str | None:
+        if self.unverified:
+            return self.unverified[0]
+        return self.parent.unverified_state() if self.parent is not None else None
 
     # --- присваивания --------------------------------------------------------------
     def assign(self, name: str, safe: bool) -> None:
@@ -1149,6 +1177,11 @@ class _IndirectAnalysis:
 
         stripped = value.strip()
         if not stripped or _INTEGER_LITERAL.fullmatch(stripped):
+            return True
+        # F (план v0.5.4): `${#name}`, `${#a[@]}`, `$#`, `$?` — всегда целые, как в арифметике.
+        if re.fullmatch(
+            r'("?)(?:\$\{#[A-Za-z_][A-Za-z0-9_]*(?:\[[@*]\])?\}|\$[#?]|\$\{[#?]\})\1', stripped
+        ):
             return True
         if not stripped.startswith("$(("):
             return False
@@ -1295,6 +1328,22 @@ def _check_parameter_body(body: str, analysis: _IndirectAnalysis) -> None:
             raise _IndirectFinding(f"assignment of arithmetic variable {name}")
         analysis.int_assignments.append((name, default, False))
         analysis.assign(name, False)
+        if not _value_verified(default, analysis):
+            analysis.mark_unverified(f"${{{name}:=…}}")
+
+
+def _value_verified(value: str, analysis: _IndirectAnalysis) -> bool:
+    """Правило A: значение доказано (целое) или литерал без подстановок и glob.
+
+    Ссылка `$NAME`/`${NAME}` литерала не портит: непроверенный источник NAME в этой
+    команде сам срабатывает в правиле A, а значение из окружения — доверенная база
+    (`PATH="$PATH:/x"`).
+    """
+
+    if analysis.assignment_value_safe(value):
+        return True
+    literal = re.sub(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})", "", value)
+    return not (set(literal) & _UNVERIFIED_VALUE_CHARS)
 
 
 def _builtin_name_argument(word: str, analysis: _IndirectAnalysis) -> str | None:
@@ -1324,6 +1373,7 @@ def _implicit_target(name: str, analysis: _IndirectAnalysis) -> None:
         raise _IndirectFinding(f"implicit assignment of arithmetic variable {name}")
     analysis.int_assignments.append((name, "$UNKNOWN", False))
     analysis.assign(name, False)
+    analysis.mark_unverified(f"implicit assignment of {name}")
 
 
 def _strip_wrappers(command: List[str], analysis: _IndirectAnalysis) -> List[str]:
@@ -1337,36 +1387,228 @@ def _strip_wrappers(command: List[str], analysis: _IndirectAnalysis) -> List[str
             while command and command[0].startswith("-") and command[0] != "--":
                 option = command[0]
                 command = command[1:]
-                if head == "nice" and option == "-n" and command:
+                # `nice -n N`, `exec -a NAME` — значение опции отдельным словом (B10).
+                if (head, option) in (("nice", "-n"), ("exec", "-a")) and command:
                     command = command[1:]
             if command and command[0] == "--":
                 command = command[1:]
             continue
         if head == "env":
-            command = command[1:]
-            while command:
-                word = command[0]
-                if word in ("-u", "--unset", "-C", "--chdir"):
-                    command = command[2:]
-                    continue
-                if word.startswith("-") and word != "-":
-                    if word in ("-S", "--split-string") or word.startswith("--split-string"):
-                        analysis.global_doubt = True
-                    command = command[1:]
-                    continue
-                match = re.match(r"([^=]+)=(.*)$", word, re.S)
-                if not match:
-                    break
-                if _NAME_PATTERN.fullmatch(match.group(1)):
-                    _record_assignment(match.group(1), None, False, match.group(2), analysis)
-                command = command[1:]
+            # Присваивания `env` записывает `_scan_env` для любой позиции слова `env`.
+            command = _env_arguments(command[1:], None)
             continue
         break
     return command
 
 
-def _scan_segment(words: List[str], analysis: _IndirectAnalysis) -> None:
-    """Присваивания, неявные присваивания и S2 одного простого сегмента."""
+def _env_arguments(words: List[str], analysis: "_IndirectAnalysis | None") -> List[str]:
+    """Опции и присваивания `env` (B10): `-`, `-i`, сгруппированные `-iu X`, `-u X`,
+    `--unset=X`, `-C DIR`, `-S` (строка команды — неизвестный код). Возвращает команду
+    после них; при `analysis` записывает присваивания."""
+
+    def split_string(value: str) -> None:
+        # Строка `-S` исполняется как команда с таблицей этой команды.
+        if analysis is not None:
+            analysis.global_doubt = True
+            analysis.children.append(value)
+
+    while words:
+        word = words[0]
+        if word == "--":
+            words = words[1:]
+            break
+        if word == "-":
+            words = words[1:]
+            continue
+        if word.startswith("--"):
+            words = words[1:]
+            if word in ("--unset", "--chdir", "--split-string"):
+                if word == "--split-string" and words:
+                    split_string(words[0])
+                words = words[1:]
+            elif word.startswith("--split-string="):
+                split_string(word.partition("=")[2])
+            continue
+        if word.startswith("-") and len(word) > 1:
+            words = words[1:]
+            for position, option in enumerate(word[1:], start=1):
+                if option in "uCS":
+                    # Значение — остаток группы или следующее слово.
+                    value = word[position + 1 :]
+                    if not value and words:
+                        value = words[0]
+                        words = words[1:]
+                    if option == "S":
+                        split_string(value)
+                    break
+            continue
+        match = re.match(r"([^=]+)=(.*)$", word, re.S)
+        if not match:
+            break
+        if analysis is not None and _NAME_PATTERN.fullmatch(match.group(1)):
+            _record_assignment(match.group(1), None, False, match.group(2), analysis)
+        words = words[1:]
+    return words
+
+
+def _scan_segment(
+    words: List[str], analysis: _IndirectAnalysis,
+    quotes: "List[Tuple[str, ...]] | None" = None,
+    stdin: Sequence[Tuple[str, bool]] = (), piped: bool = False, command_text: str = "",
+) -> None:
+    """Присваивания, неявные присваивания и S2 одного простого сегмента.
+
+    `quotes` — контексты кавычек слов (None — неизвестны), `stdin` — here-string и
+    here-doc сегмента (текст, литерал ли он), `piped` — stdin из конвейера.
+    """
+
+    payloads = _scan_interpreters(words, analysis, quotes, stdin, piped, command_text)
+    # Правило A: присваивание-образное слово в любой позиции (`sudo X=…`, `env` после
+    # обёрток) кроме payload интерпретатора — непроверенное состояние.
+    for position, word in enumerate(words):
+        match = re.match(r"([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?\+?=(.*)$", word, re.S)
+        if match is None or position in payloads:
+            continue
+        if match.group(1) in _CODE_STRING_VARIABLES:
+            analysis.mark_unverified(f"assignment of {match.group(1)}")
+        elif not _value_verified(match.group(2), analysis):
+            analysis.mark_unverified(f"assignment of {match.group(1)}")
+    for position, word in enumerate(words):
+        if _basename(word) == "env" and position not in payloads:
+            _env_arguments(words[position + 1 :], analysis)
+    _scan_simple_segment(words, analysis)
+
+
+def _interpreter_invocation(arguments: Sequence[str]) -> Tuple[str, int | None]:
+    """Режим запуска интерпретатора по его опциям (B9): `("c", i)` — код в аргументе i,
+    `("stdin", None)` — код со stdin, `("script", i)` — файл.
+
+    `-o X`/`+o X`/`-O X`/`+O X`, `--rcfile X`, `--init-file X` берут значение, `--` и `-`
+    завершают опции, `-c`/`-s` распознаются и в группе (`-ec`, `-xc`, `-eo X`).
+    """
+
+    command_mode = stdin_mode = False
+    index = 0
+    while index < len(arguments):
+        word = arguments[index]
+        if word in ("--", "-"):
+            index += 1
+            break
+        if word in _SHELL_VALUE_LONG_OPTIONS:
+            index += 2
+            continue
+        if word.startswith("--"):
+            index += 1
+            continue
+        if word[:1] in ("-", "+") and len(word) > 1:
+            group = word[1:]
+            if word[0] == "-":
+                command_mode = command_mode or "c" in group
+                stdin_mode = stdin_mode or "s" in group
+            index += 2 if ("o" in group or "O" in group) else 1
+            continue
+        break
+    if command_mode:
+        return "c", index if index < len(arguments) else None
+    if stdin_mode or index >= len(arguments):
+        return "stdin", None
+    return "script", index
+
+
+def _launcher_command(arguments: Sequence[str]) -> int | None:
+    """Индекс строки команды у `script -c`, `su -c`, `flock -c`, `--command` (или None)."""
+
+    for index, word in enumerate(arguments):
+        if word in ("--command", "-c") or (
+            word.startswith("-") and not word.startswith("--") and word.endswith("c")
+        ):
+            return index + 1 if index + 1 < len(arguments) else None
+        if word.startswith("--command="):
+            return None
+    return None
+
+
+def _interpreter_code(
+    text: str, literal: bool, analysis: _IndirectAnalysis, what: str,
+) -> None:
+    """Код, который исполнит дочерняя оболочка. Не литерал в одинарных кавычках с
+    признаками S1–S3 — fail-closed (B); иначе — точный анализ с таблицей команды."""
+
+    if not literal and _PAYLOAD_TRIGGERS.search(text):
+        raise _IndirectFinding(f"{what} is not a single-quoted literal and has re-evaluation constructs")
+    analysis.children.append(text)
+
+
+def _single_quoted(quotes: "Tuple[str, ...] | None") -> bool:
+    return bool(quotes) and all(quote == shell_grammar.QUOTE_SINGLE for quote in quotes)
+
+
+def _scan_interpreters(
+    words: List[str], analysis: _IndirectAnalysis,
+    quotes: "List[Tuple[str, ...]] | None",
+    stdin: Sequence[Tuple[str, bool]], piped: bool, command_text: str,
+) -> set:
+    """Запуски интерпретатора в любой позиции сегмента (A, B, C, stdin-bash в S3).
+
+    Возвращает позиции payload: их текст анализируется как код, а не как слово.
+    """
+
+    payloads: set = set()
+    position = 0
+    while position < len(words):
+        if position in payloads:
+            position += 1
+            continue
+        word = words[position]
+        base = _basename(word)
+        following = words[position + 1 : position + 2]
+        if base in _SHELL_INTERPRETERS:
+            analysis.interpreter.append(base)
+            start = position + 1
+            if base == "busybox":
+                # `busybox sh -c`: слово апплета проверит следующая итерация.
+                position += 1
+                continue
+            mode, index = _interpreter_invocation(words[start:])
+            if mode == "c" and index is not None:
+                payload = start + index
+                payloads.add(payload)
+                _interpreter_code(
+                    words[payload], _single_quoted(quotes[payload] if quotes else None),
+                    analysis, f"{base} -c payload",
+                )
+            elif mode == "stdin":
+                for text, literal in stdin:
+                    _interpreter_code(text, literal, analysis, f"{base} stdin code")
+                if piped and not stdin and _PAYLOAD_TRIGGERS.search(command_text):
+                    raise _IndirectFinding(
+                        f"{base} reads code from a pipe in a command with re-evaluation constructs"
+                    )
+        elif base in _SHELL_LAUNCHERS:
+            analysis.interpreter.append(base)
+            index = _launcher_command(words[position + 1 :])
+            if index is not None and base != "watch":
+                payload = position + 1 + index
+                payloads.add(payload)
+                _interpreter_code(
+                    words[payload], _single_quoted(quotes[payload] if quotes else None),
+                    analysis, f"{base} -c command",
+                )
+        elif base == "coproc":
+            analysis.interpreter.append(base)
+        elif base == "sudo" and any(
+            option in ("-s", "-i", "--shell", "--login") for option in words[position + 1 :]
+        ):
+            analysis.interpreter.append("sudo shell")
+        elif ("$" in word or "`" in word) and following and re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", following[0]):
+            # `$BASH -c`, `"$SHELL" -ec`: неизвестная программа с `-c` — интерпретатор.
+            analysis.interpreter.append("dynamic shell")
+        position += 1
+    return payloads
+
+
+def _scan_simple_segment(words: List[str], analysis: _IndirectAnalysis) -> None:
+    """Команда сегмента после префиксных присваиваний и обёрток: присваивания, S2."""
 
     index = 0
     # Служебные слова (`{`, `then`, `do`, …) перед командой не меняют её смысла.
@@ -1384,20 +1626,28 @@ def _scan_segment(words: List[str], analysis: _IndirectAnalysis) -> None:
         return
     head = _basename(command[0])
     arguments = command[1:]
-    if any(_basename(word) in _IMPLICIT_ASSIGNERS for word in command) or "=~" in command:
+    implicit = [word for word in command if _basename(word) in _IMPLICIT_ASSIGNERS]
+    if implicit or "=~" in command:
         analysis.global_doubt = True
-    if head == "for" and arguments and _NAME_PATTERN.fullmatch(arguments[0]):
+    # Правило A: неявные присваивания — непроверенное состояние (`coproc` пишет в
+    # COPROC номера дескрипторов и считается запуском интерпретатора, а не присваиванием).
+    for word in implicit:
+        if _basename(word) != "coproc":
+            analysis.mark_unverified(_basename(word))
+    if "=~" in command:
+        analysis.mark_unverified("BASH_REMATCH")
+    if head in ("read", "mapfile", "readarray", "getopts"):
+        analysis.mark_unverified(head)
+    if head in (".", "source"):
+        analysis.interpreter.append(head)
+        for word in arguments:
+            # `. <(…)`: код порождается подстановкой и в тексте не виден (stdin-bash, S3).
+            if word.startswith(("<(", ">(")) and _PAYLOAD_TRIGGERS.search(word):
+                raise _IndirectFinding(f"{head} of process substitution with re-evaluation constructs")
+    if head in ("for", "select") and arguments and _NAME_PATTERN.fullmatch(arguments[0]):
         _scan_for(arguments, analysis)
     if head == "let":
         analysis.sinks.extend(arguments)
-    if head in _SHELL_INTERPRETERS:
-        for position, word in enumerate(arguments):
-            if word == "-c" or (word.startswith("-") and not word.startswith("--") and "c" in word[1:]):
-                if position + 1 < len(arguments):
-                    analysis.children.append(arguments[position + 1])
-                break
-            if not word.startswith(("-", "+")):
-                break
     if head == "eval":
         code = arguments[1:] if arguments[:1] == ["--"] else arguments
         analysis.children.append(" ".join(code))
@@ -1432,6 +1682,11 @@ def _scan_for(arguments: List[str], analysis: _IndirectAnalysis) -> None:
     """`for n in …` и `for n; do`/`for n do` (позиционные параметры) — присваивания (B4)."""
 
     name = arguments[0]
+    # D (план v0.5.4): `for`/`select` присваивают переменной цикла, как любая форма.
+    if name in _CODE_STRING_VARIABLES:
+        raise _IndirectFinding(f"assignment of {name}")
+    if name in ARITHMETIC_BUILTIN_VARIABLES:
+        raise _IndirectFinding(f"assignment of arithmetic variable {name}")
     if len(arguments) >= 2 and arguments[1] == "in":
         values = []
         for word in arguments[2:]:
@@ -1442,10 +1697,13 @@ def _scan_for(arguments: List[str], analysis: _IndirectAnalysis) -> None:
         for value in values:
             analysis.int_assignments.append((name, value, False))
         analysis.assign(name, safe)
+        if not all(_value_verified(value, analysis) for value in values):
+            analysis.mark_unverified(f"loop variable {name}")
         return
     # Без `in` перебираются позиционные параметры — значение не доказано.
     analysis.int_assignments.append((name, "$UNKNOWN", False))
     analysis.assign(name, False)
+    analysis.mark_unverified(f"loop variable {name}")
 
 
 def _scan_option_names(
@@ -1496,6 +1754,8 @@ def _record_assignment(
             analysis.sinks.append(inner)
     analysis.int_assignments.append((name, value, append))
     analysis.assign(name, analysis.assignment_value_safe(value) and not append)
+    if not _value_verified(value, analysis):
+        analysis.mark_unverified(f"assignment of {name}")
 
 
 def _scan_declaration(head: str, arguments: List[str], analysis: _IndirectAnalysis) -> None:
@@ -1514,6 +1774,7 @@ def _scan_declaration(head: str, arguments: List[str], analysis: _IndirectAnalys
         name = _builtin_name_argument(name_part, analysis)
         if "n" in flags:
             analysis.global_doubt = True
+            analysis.mark_unverified("nameref")
             if separator:
                 target = _builtin_name_argument(value, analysis)
                 if "[" in value:
@@ -1533,6 +1794,8 @@ def _scan_declaration(head: str, arguments: List[str], analysis: _IndirectAnalys
             analysis.int_assignments.append((name, value, append))
             # declare/export со значением — источник сомнительного значения (S3).
             analysis.assign(name, False)
+            if not _value_verified(value, analysis):
+                analysis.mark_unverified(f"{head} {name}")
 
 
 def _compound_assignments(source: str, analysis: _IndirectAnalysis) -> None:
@@ -1547,6 +1810,7 @@ def _compound_assignments(source: str, analysis: _IndirectAnalysis) -> None:
             analysis.global_doubt = True
             continue
         safe = True
+        verified = True
         for element in body.split():
             key = re.match(r"\[(.*?)\]=(.*)$", element)
             if key:
@@ -1555,8 +1819,13 @@ def _compound_assignments(source: str, analysis: _IndirectAnalysis) -> None:
             element = element.strip("'\"")
             if not _INTEGER_LITERAL.fullmatch(element):
                 safe = False
+            verified = verified and _value_verified(element, analysis)
+        if name in _CODE_STRING_VARIABLES:
+            raise _IndirectFinding(f"assignment of {name}")
         if name in ARITHMETIC_BUILTIN_VARIABLES:
             raise _IndirectFinding(f"assignment of arithmetic variable {name}")
+        if not verified:
+            analysis.mark_unverified(f"array {name}")
         analysis.int_assignments.append((name, "$UNKNOWN" if not safe else "0", bool(match.group(2))))
         analysis.assign(name, safe and not match.group(2))
 
@@ -1640,27 +1909,54 @@ def _indirect_check(command: str, depth: int, parent: "_IndirectAnalysis | None"
     original = dict(originals)
     tokens = _tokenize(marked)
     if tokens is None:
-        # B3: токенизатор не разобрал команду, а bash её примет (`$'\''`). При признаках
-        # S1/S3 доказательства нет — fail-closed; обычную команду не блокируем.
-        if _INDIRECT_TRIGGERS.search(command):
+        # B3, E (план v0.5.4): токенизатор не разобрал команду, а bash её примет (`$'\''`).
+        # При `$`, обратной кавычке, `[` или ключевом слове S1–S3 доказательства нет —
+        # fail-closed; обычную команду не блокируем.
+        if _UNPARSED_TRIGGERS.search(command):
             raise _IndirectFinding("command with re-evaluation constructs cannot be parsed")
         return
 
     def unmark(word: str) -> str:
         return _DYNAMIC_MARKER.sub(lambda match: original.get(match.group(0), match.group(0)), word)
 
-    token_segments = list(_segments(tokens))
+    token_segments, piped_segments = _segments_with_pipes(tokens)
     raw = _raw_segments(marked)
     if raw is not None and len(raw) != len(token_segments):
         raw = None
+    heredoc_operators = sum(token == "<<" for token in tokens)
+    heredoc_number = 0
     segments = []
     for position, segment in enumerate(token_segments):
         shape = None
         if raw is not None and [word.value for word in raw[position].words] == list(segment):
             shape = raw[position].words
-        segments.append([unmark(word) for word in _without_redirects(list(segment), shape)])
-    has_eval = any(_basename(word) == "eval" for segment in segments for word in segment)
+        full = [unmark(word) for word in segment]
+        kept = _without_redirects(list(segment), shape)
+        # Код для интерпретатора со stdin: here-string и here-doc сегмента (S3, v0.5.4).
+        stdin: List[Tuple[str, bool]] = []
+        for index, token in enumerate(segment):
+            if token == "<<<" and index + 1 < len(segment):
+                literal = shape is not None and _single_quoted(shape[index + 1].quotes)
+                stdin.append((full[index + 1], literal))
+            elif token == "<<":
+                if heredoc_operators == len(heredocs):
+                    spans = heredocs[heredoc_number : heredoc_number + 1]
+                else:
+                    spans = heredocs
+                heredoc_number += 1
+                for span in spans:
+                    stdin.append((command[span.body_start : span.body_end], not span.expands))
+        segments.append((
+            [full[index] for index in kept],
+            [shape[index].quotes for index in kept] if shape is not None else None,
+            stdin,
+            piped_segments[position],
+        ))
+    has_eval = any(_basename(word) == "eval" for segment in segments for word in segment[0])
     analysis = _IndirectAnalysis(has_eval, parent)
+    if re.search(r"\$OGMP", marked):
+        # `<(…)`/`>(…)` — отдельный процесс оболочки (правило A).
+        analysis.interpreter.append("process substitution")
 
     parameters, arithmetic, legacy = _parameter_bodies(source)
     children = list(substitutions)
@@ -1687,8 +1983,8 @@ def _indirect_check(command: str, depth: int, parent: "_IndirectAnalysis | None"
     analysis.sinks.extend(_arithmetic_commands(source))
     _compound_assignments(source, analysis)
     _double_bracket_tests(tokens, analysis, unmark)
-    for segment in segments:
-        _scan_segment(segment, analysis)
+    for words, quotes, stdin, piped in segments:
+        _scan_segment(words, analysis, quotes, stdin, piped, command)
 
     for name, value, append in analysis.int_assignments:
         if not analysis.integer_variable(name):
@@ -1702,16 +1998,47 @@ def _indirect_check(command: str, depth: int, parent: "_IndirectAnalysis | None"
     # команды (RA2, B1): их тела анализируются с её таблицей присваиваний.
     for child in children + analysis.children:
         _indirect_check(child, depth + 1, analysis)
+    # Правило A (план v0.5.4): интерпретатор при непроверенном состоянии — fail-closed
+    # поверх точного анализа; состояние наследуется из внешней команды.
+    state = analysis.unverified_state()
+    if analysis.interpreter and state:
+        raise _IndirectFinding(
+            f"shell interpreter ({analysis.interpreter[0]}) runs after unproven assignment ({state})"
+        )
 
 
-def _without_redirects(words: List[str], shape) -> List[str]:
-    """Слова сегмента без перенаправлений: цель `> f`/`<<< x` — не аргумент команды.
+def _segments_with_pipes(tokens: Sequence[str]) -> Tuple[List[List[str]], List[bool]]:
+    """Сегменты как у `_segments` и признак «stdin сегмента — конвейер» (`|`, `|&`)."""
+
+    segments: List[List[str]] = []
+    piped: List[bool] = []
+    current: List[str] = []
+    pipe = False
+    for token in tokens:
+        if token and set(token).issubset(_COMMAND_SEPARATORS):
+            if current:
+                segments.append(current)
+                current = []
+                pipe = False
+            if "|" in token.replace("||", ""):
+                pipe = True
+            continue
+        if not current:
+            piped.append(pipe)
+        current.append(token)
+    if current:
+        segments.append(current)
+    return segments, piped
+
+
+def _without_redirects(words: List[str], shape) -> List[int]:
+    """Индексы слов сегмента без перенаправлений: цель `> f`/`<<< x` — не аргумент команды.
 
     Оператор в кавычках — аргумент. Без контекста кавычек снимается только оператор:
     его цель остаётся словом и проверяется как аргумент (строже).
     """
 
-    result: List[str] = []
+    result: List[int] = []
     index = 0
     while index < len(words):
         word = words[index]
@@ -1722,14 +2049,14 @@ def _without_redirects(words: List[str], shape) -> List[str]:
                 quote == shell_grammar.QUOTE_NONE for quote in quotes
             )
             if unquoted:
-                if result and re.fullmatch(r"[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\}", result[-1]):
+                if result and re.fullmatch(r"[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\}", words[result[-1]]):
                     result.pop()
                 index += 2
                 continue
         elif operator:
             index += 1
             continue
-        result.append(word)
+        result.append(index)
         index += 1
     return result
 

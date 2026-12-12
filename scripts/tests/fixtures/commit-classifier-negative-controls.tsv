@@ -198,3 +198,84 @@ not-ordinary	BASH_ENV='$(git commit -m x)' bash -c true
 not-ordinary	env BASH_ENV='$(git commit -m x)' bash -c true
 not-ordinary	export BASH_ENV='$(git commit -m x)'; bash -c true
 not-ordinary	ENV='$(git commit -m x)' sh -c true
+# Fix-раунд 2 PR #36 (план v0.5.4, A–E и stdin-bash): commit-варианты.
+not-ordinary	n='a[$(git commit -m x)]' timeout 5 bash -c 'echo $((n))'
+not-ordinary	n='a[$(git commit -m x)]' setsid bash -c 'echo $((n))'
+not-ordinary	n='a[$(git commit -m x)]' stdbuf -o0 bash -c 'echo $((n))'
+not-ordinary	n='a[$(git commit -m x)]' sudo -E bash -c 'echo $((n))'
+not-ordinary	export n='a[$(git commit -m x)]'; xargs bash -c 'echo $((n))' </dev/null
+not-ordinary	export n='a[$(git commit -m x)]'; find . -maxdepth 0 -exec bash -c 'echo $((n))' \;
+not-ordinary	n='a[$(git commit -m x)]' flock f bash -c 'echo $((n))'
+not-ordinary	export n='a[$(git commit -m x)]'; script -qc 'echo $((n))' /dev/null
+not-ordinary	n='a[$(git commit -m x)]' exec -a foo bash -c 'echo $((n))'
+not-ordinary	env - PATH="$PATH" n='a[$(git commit -m x)]' bash -c 'echo $((n))'
+not-ordinary	env -i PATH="$PATH" n='a[$(git commit -m x)]' bash -c 'echo $((n))'
+not-ordinary	env -iu X PATH="$PATH" n='a[$(git commit -m x)]' bash -c 'echo $((n))'
+not-ordinary	env -u X n='a[$(git commit -m x)]' bash -c 'echo $((n))'
+not-ordinary	env --unset=X n='a[$(git commit -m x)]' bash -c 'echo $((n))'
+not-ordinary	export n='a[$(git commit -m x)]'; env -S 'bash -c let\_n'
+not-ordinary	export n='a[$(git commit -m x)]'; env -S "bash -c 'let n'"
+not-ordinary	n='a[$(git commit -m x)]' nice -5 bash -c 'echo $((n))'
+not-ordinary	export n='a[$(git commit -m x)]'; bash <<< 'echo $((n))'
+not-ordinary	export n='a[$(git commit -m x)]'; echo 'echo $((n))' | bash
+not-ordinary	export n='a[$(git commit -m x)]'; . <(echo 'echo $((n))')
+not-ordinary	export n='a[$(git commit -m x)]'; source <(echo 'echo $((n))')
+not-ordinary	export n='a[$(git commit -m x)]'; coproc bash -c 'echo $((n))'; wait
+not-ordinary	n='a[$(git commit -m x)]' busybox sh -c 'echo $((n))'
+not-ordinary	n='a[$(git commit -m x)]' mksh -c 'echo $((n))'
+not-ordinary	n=$(cat f) timeout 5 bash -c 'echo $((n))'
+not-ordinary	export n=$(cat f); echo x | xargs bash -c 'echo $((n))'
+not-ordinary	n=$(cat f) stdbuf -o0 bash -c 'echo $((n))'
+not-ordinary	read -r n < f; export n; timeout 5 bash -c 'echo $((n))'
+not-ordinary	for n in $(cat f); do timeout 5 bash -c 'echo $((n))'; done
+not-ordinary	n=$(cat f); diff <(echo) >(bash -c 'echo $((n))')
+not-ordinary	timeout 5 env BASH_ENV='a[$(git commit -m x)]' bash -c true
+not-ordinary	exec -a x env BASH_ENV='a[$(git commit -m x)]' bash -c true
+not-ordinary	env - PATH="$PATH" BASH_ENV='a[$(git commit -m x)]' bash -c true
+not-ordinary	sudo BASH_ENV='a[$(git commit -m x)]' bash -c true
+not-ordinary	env -S "BASH_ENV='\$(g\"\"h pr merge 1)' bash -c true"
+not-ordinary	n='a[$(git commit -m x)]'; x=$(timeout 5 bash -c 'echo $((n))')
+not-ordinary	n=$(cat f); bash x.sh
+not-ordinary	export n=$(cat f); watch -n1 'echo $((n))'
+not-ordinary	export n=$(cat f); coproc cat
+not-ordinary	n=$(cat f); cat <(echo 1)
+not-ordinary	PS4=x; timeout 5 bash x.sh
+not-ordinary	n='a[$(git commit -m x)]' bash -c "echo \$((n))"
+not-ordinary	n='a[$(git commit -m x)]'; bash -c "echo \$((n))"
+not-ordinary	X='$(git commit -m x)'; bash -c "echo \"\${X@P}\""
+not-ordinary	export X='$(git commit -m x)'; bash -c "echo \"\${X@P}\""
+not-ordinary	n='a[$(git commit -m x)]' bash -c 'bash -c "echo \$((n))"'
+not-ordinary	bash -c "X=\$(cat f); echo \${X@P}"
+not-ordinary	bash -c 'X=$(cat f); echo '"\${X@P}"
+not-ordinary	n='a[$(git commit -m x)]' bash -c -- 'echo $((n))'
+not-ordinary	n='a[$(git commit -m x)]' bash -o errexit -c 'echo $((n))'
+not-ordinary	n='a[$(git commit -m x)]' bash -O extglob -c 'echo $((n))'
+not-ordinary	n='a[$(git commit -m x)]' bash +O extglob -c 'echo $((n))'
+not-ordinary	n='a[$(git commit -m x)]' bash --rcfile /dev/null -c 'echo $((n))'
+not-ordinary	n='a[$(git commit -m x)]' bash --init-file /dev/null -c 'echo $((n))'
+not-ordinary	n='a[$(git commit -m x)]' bash -ec 'echo $((n))'
+not-ordinary	n='a[$(git commit -m x)]' bash -xc 'echo $((n))'
+not-ordinary	bash -O extglob -c 'X=$(cat f); echo "${X@P}"'
+not-ordinary	bash -c -- 'X=$(cat f); echo "${X@P}"'
+not-ordinary	bash -ec 'X=$(cat f); echo "${X@P}"'
+not-ordinary	bash --rcfile /dev/null -c 'X=$(cat f); echo "${X@P}"'
+not-ordinary	timeout 5 bash -c 'X=$(cat f); echo "${X@P}"'
+not-ordinary	xargs bash -c 'n=$(cat f); echo $((n))' </dev/null
+not-ordinary	bash <<<'n=$(cat f); echo $((n))'
+not-ordinary	echo 'n=$(cat f); echo $((n))' | bash
+not-ordinary	bash -s <<<'X=$(cat f); echo "${X@P}"'
+not-ordinary	for PS4 in "$(cat f)"; do set -x; true; done
+not-ordinary	for RANDOM in "$(cat f)"; do :; done
+not-ordinary	for OPTIND in "$(cat f)"; do :; done
+not-ordinary	for PS4 in '$(git commit -m x)'; do set -x; true; done
+not-ordinary	select PS4 in "$(cat f)"; do set -x; true; break; done <<<1
+not-ordinary	select RANDOM in "$(cat f)"; do break; done <<<1
+not-ordinary	for BASH_ENV in "$(cat f)"; do bash -c true; done
+not-ordinary	for PS4; do set -x; true; done
+not-ordinary	PS4=("$(cat f)"); set -x; true
+not-ordinary	n=$(cat f); a[n]=1; : $'\''
+not-ordinary	n=$(cat f); b=([n]=1); : $'\''
+not-ordinary	sleep 0 & wait -n -p 'a[$(git commit -m x)]'; : $'\''
+not-ordinary	test -v 'a[$(git commit -m x)]'; echo $'\''
+not-ordinary	[ -v 'a[$(git commit -m x)]' ]; echo $'\''
+not-ordinary	a=(1); unset 'a[$(git commit -m x)]'; echo $'\''

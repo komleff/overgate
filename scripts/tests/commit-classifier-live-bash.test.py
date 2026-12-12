@@ -143,7 +143,7 @@ class LiveBashDifferential(unittest.TestCase):
     def test_executed_commit_is_never_ordinary(self):
         executed = 0
         cases = controls()
-        self.assertEqual(len(cases), 183, "список контролей AC4 и og-pzl неполон")
+        self.assertEqual(len(cases), 263, "список контролей AC4 и og-pzl неполон")
         version = bash_version()
         for _, command in cases:
             with self.subTest(command=command):
