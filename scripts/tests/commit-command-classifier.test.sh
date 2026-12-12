@@ -576,10 +576,10 @@ while IFS="$(printf '\t')" read -r expected command; do
   fi
 done < "$NEGATIVE_CONTROLS"
 # Защита от вырождения: пустой или обрезанный файл контролей не должен давать зелёный прогон.
-if [ "$NEGATIVE_COUNT" -eq 144 ]; then
+if [ "$NEGATIVE_COUNT" -eq 183 ]; then
   ok "отрицательных контролей AC4: $NEGATIVE_COUNT"
 else
-  no "отрицательных контролей AC4: $NEGATIVE_COUNT, ожидалось 144"
+  no "отрицательных контролей AC4: $NEGATIVE_COUNT, ожидалось 183"
 fi
 
 # --- План og-pzl: commit-варианты AC1 — не ordinary (повторное вычисление значения) ---
@@ -675,6 +675,57 @@ expect_class ambiguous 'n=$(cat f); [ "$n" -gt 0 ]'
 expect_class ordinary 'echo "${!prefix@}"'
 expect_class ordinary 'echo "${!a[@]}"'
 expect_class ordinary 'while IFS= read -r l; do echo $((i+1)); done < f'
+
+# Fix-раунд PR #36: commit-варианты форм Code Review и QA — не ordinary.
+expect_not_ordinary 'n='\''a[$(git commit -m x)]'\''; echo "$(echo $((n)))"'
+expect_not_ordinary 'n='\''a[$(git commit -m x)]'\''; echo `echo $((n))`'
+expect_not_ordinary 'n='\''a[$(git commit -m x)]'\'' bash -c '\''echo $((n))'\'''
+expect_not_ordinary 'export n='\''a[$(git commit -m x)]'\''; bash -c '\''echo $((n))'\'''
+expect_not_ordinary 'env n='\''a[$(git commit -m x)]'\'' bash -c '\''echo $((n))'\'''
+expect_not_ordinary 'declare -x n='\''a[$(git commit -m x)]'\''; bash -c '\''echo $((n))'\'''
+expect_not_ordinary 'n=$(cat f); echo "$(echo $((n)))"'
+expect_not_ordinary 'n='\''a[$(git commit -m x)]'\''; x=$(echo $((n+1)))'
+expect_not_ordinary 'n=$(cat f) bash -c '\''echo $((n))'\'''
+expect_not_ordinary "$(printf '%s\n' 'n='\''a[$(git commit -m x)]'\''; cat <<E' '$(echo $((n)))' 'E')"
+expect_not_ordinary 'X='\''$(git commit -m x)'\''; echo "'\''" "${X@P}" "'\''"'
+expect_not_ordinary 'n='\''a[$(git commit -m x)]'\''; echo "'\''" $((n)) "'\''"'
+expect_not_ordinary 'n='\''a[$(git commit -m x)]'\''; echo "'\''" $[n] "'\''"'
+expect_not_ordinary 'n='\''a[$(git commit -m x)]'\''; echo $'\''\'\'''\''; ((n)); echo $'\''\'\'''\'''
+expect_not_ordinary 'n='\''a[$(git commit -m x)]'\''; echo "${x:-'\''$((n))'\''}"'
+expect_not_ordinary 'X='\''$(git commit -m x)'\''; echo "${x:-'\''${X@P}'\''}"'
+expect_not_ordinary 'X='\''$(git commit -m x)'\''; echo "${X@P}" $'\''\'\'''\'''
+expect_not_ordinary 'n='\''a[$(git commit -m x)]'\''; echo $((n)) $'\''\'\'''\'''
+expect_not_ordinary 'PS4='\''$(git commit -m x)'\''; set -x; true $'\''\'\'''\'''
+expect_not_ordinary 'n=$(<f); echo $((n)) $'\''\'\'''\'''
+expect_not_ordinary 'set -- '\''a[$(git commit -m x)]'\''; for n; do echo $((n)); done'
+expect_not_ordinary 'set -- '\''a[$(git commit -m x)]'\''; for n do echo $((n)); done'
+expect_not_ordinary 'set -- "$(cat f)"; for n; do echo $((n)); done'
+expect_not_ordinary 'declare -i n; for n in '\''a[$(git commit -m x)]'\''; do :; done'
+expect_not_ordinary 'declare -i n; : ${n:='\''a[$(git commit -m x)]'\''}'
+expect_not_ordinary 'declare -i n; : ${n='\''a[$(git commit -m x)]'\''}'
+expect_not_ordinary 'n=$((0))'\''+a[$(git commit -m x)]+'\''$((0)); echo $((n))'
+expect_not_ordinary 'n=$((0))+$(cat f)+$((0)); echo $((n))'
+expect_not_ordinary 'n='\''a[$(git commit -m x)]'\''; [[ 1 && n -eq 0 ]]'
+expect_not_ordinary 'n='\''a[$(git commit -m x)]'\''; [[ ( n -eq 0 ) ]]'
+expect_not_ordinary 'time read n <f; echo $((n))'
+expect_not_ordinary 'time -p read n <f; echo $((n))'
+expect_not_ordinary 'command read n <f; echo $((n))'
+expect_not_ordinary 'env PS4='\''$(git commit -m x)'\'' bash -xc true'
+expect_not_ordinary 'export PS4='\''$(git commit -m x)'\''; bash -xc true'
+expect_not_ordinary 'declare -x PS4='\''$(git commit -m x)'\''; bash -xc true'
+expect_not_ordinary 'BASH_ENV='\''$(git commit -m x)'\'' bash -c true'
+expect_not_ordinary 'env BASH_ENV='\''$(git commit -m x)'\'' bash -c true'
+expect_not_ordinary 'export BASH_ENV='\''$(git commit -m x)'\''; bash -c true'
+expect_not_ordinary 'ENV='\''$(git commit -m x)'\'' sh -c true'
+# AC2 (план v0.5.3): класс как на 428ae37.
+expect_class ambiguous '[[ $# -gt 0 ]]'
+expect_class ordinary 'echo $(( $? + 1 ))'
+expect_class ordinary 's=abc; echo $((${#s}+1))'
+expect_class ordinary 'echo $((${#arr[@]}+1))'
+expect_class ordinary 'echo "it'\''s" $((1+2))'
+expect_class ordinary 'echo "'\''" $((i+1)) "'\''"'
+expect_class ordinary 'i=0; x=$(echo $((i+1)))'
+expect_class ordinary 'echo '\''a;b'\'' && echo done'
 
 # --- План P0 (2026-12-11-guard-dynamic-argv), Q1: разметка динамики для guard ------
 # Классификатор маркеры не использует; общий сканер и токенизатор проверяются здесь:

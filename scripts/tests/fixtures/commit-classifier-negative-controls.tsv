@@ -158,3 +158,43 @@ not-ordinary	sleep 0 & wait -n -p 'a[$(git commit -m x)]'
 not-ordinary	read -a n <f; echo $((n[0]))
 not-ordinary	printf -v n '%s' 'a[$(git commit -m x)]'; echo $((n))
 not-ordinary	mapfile n <f; echo $((n[0]))
+# Fix-раунд PR #36 (Code Review B1–B7, QA FAIL-1…6): commit-варианты.
+not-ordinary	n='a[$(git commit -m x)]'; echo "$(echo $((n)))"
+not-ordinary	n='a[$(git commit -m x)]'; echo `echo $((n))`
+not-ordinary	n='a[$(git commit -m x)]' bash -c 'echo $((n))'
+not-ordinary	export n='a[$(git commit -m x)]'; bash -c 'echo $((n))'
+not-ordinary	env n='a[$(git commit -m x)]' bash -c 'echo $((n))'
+not-ordinary	declare -x n='a[$(git commit -m x)]'; bash -c 'echo $((n))'
+not-ordinary	n=$(cat f); echo "$(echo $((n)))"
+not-ordinary	n='a[$(git commit -m x)]'; x=$(echo $((n+1)))
+not-ordinary	n=$(cat f) bash -c 'echo $((n))'
+not-ordinary	X='$(git commit -m x)'; echo "'" "${X@P}" "'"
+not-ordinary	n='a[$(git commit -m x)]'; echo "'" $((n)) "'"
+not-ordinary	n='a[$(git commit -m x)]'; echo "'" $[n] "'"
+not-ordinary	n='a[$(git commit -m x)]'; echo $'\''; ((n)); echo $'\''
+not-ordinary	n='a[$(git commit -m x)]'; echo "${x:-'$((n))'}"
+not-ordinary	X='$(git commit -m x)'; echo "${x:-'${X@P}'}"
+not-ordinary	X='$(git commit -m x)'; echo "${X@P}" $'\''
+not-ordinary	n='a[$(git commit -m x)]'; echo $((n)) $'\''
+not-ordinary	PS4='$(git commit -m x)'; set -x; true $'\''
+not-ordinary	n=$(<f); echo $((n)) $'\''
+not-ordinary	set -- 'a[$(git commit -m x)]'; for n; do echo $((n)); done
+not-ordinary	set -- 'a[$(git commit -m x)]'; for n do echo $((n)); done
+not-ordinary	set -- "$(cat f)"; for n; do echo $((n)); done
+not-ordinary	declare -i n; for n in 'a[$(git commit -m x)]'; do :; done
+not-ordinary	declare -i n; : ${n:='a[$(git commit -m x)]'}
+not-ordinary	declare -i n; : ${n='a[$(git commit -m x)]'}
+not-ordinary	n=$((0))'+a[$(git commit -m x)]+'$((0)); echo $((n))
+not-ordinary	n=$((0))+$(cat f)+$((0)); echo $((n))
+not-ordinary	n='a[$(git commit -m x)]'; [[ 1 && n -eq 0 ]]
+not-ordinary	n='a[$(git commit -m x)]'; [[ ( n -eq 0 ) ]]
+not-ordinary	time read n <f; echo $((n))
+not-ordinary	time -p read n <f; echo $((n))
+not-ordinary	command read n <f; echo $((n))
+not-ordinary	env PS4='$(git commit -m x)' bash -xc true
+not-ordinary	export PS4='$(git commit -m x)'; bash -xc true
+not-ordinary	declare -x PS4='$(git commit -m x)'; bash -xc true
+not-ordinary	BASH_ENV='$(git commit -m x)' bash -c true
+not-ordinary	env BASH_ENV='$(git commit -m x)' bash -c true
+not-ordinary	export BASH_ENV='$(git commit -m x)'; bash -c true
+not-ordinary	ENV='$(git commit -m x)' sh -c true
