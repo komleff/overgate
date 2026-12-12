@@ -3,6 +3,54 @@
 Все значимые изменения OverGate документируются в этом файле.
 Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/); версия = версия спецификации пайплайна с SemVer-суффиксом.
 
+## [Unreleased]
+
+Защита репозитория: подстановка разрезала или сдвигала argv `gh`/`git`
+(план `docs/plans/2026-12-11-guard-dynamic-argv.md`, og-2te; арифметика в значении
+опции — og-85w, вошла в rc.4).
+
+### Security
+
+- Закрыт fail-open защиты репозитория (og-2te): подстановка разрезала argv `gh`/`git`,
+  и merge PR, удаление `main` и push в `main` проходили все хуки
+  (`gh api …/heads/main $(echo) -X DELETE`, `gh api -q $(echo .) --method=DELETE "…/$B"`,
+  `git push -o $(echo 1 origin) HEAD:main`). Подстановки, арифметика и раскрытия параметров
+  теперь одно слово-маркер с видом и контекстом кавычек (второе чтение отрицательной
+  арифметики и правило `IFS` из og-85w сохранены), а argv `gh api` обязан быть доказуемо
+  статическим; отказ — `dynamic gh api argument cannot prove safety`.
+- Закрыты обходы через переменную в argv `gh api` (`E=-XDELETE; gh api …/heads/main $E`,
+  `"$@"`, `$'…'`, brace и glob), через `eval` (в том числе `eval --`, `builtin eval`,
+  `command eval`, вложенный `eval`, собранная строка `eval "$cmd"`), через `bash -c "$cmd"`
+  и динамическое имя команды, через `xargs`/`parallel`, которые дописывают argv `gh api`,
+  и через неквотированную переменную в argv `git push` (`X="1 origin"; git push -o $X HEAD:main`).
+  Оператор в кавычках среди аргументов `eval` (`eval 'true' ';' 'gh pr merge 1'`) —
+  fail-closed. Прежний скан литералов носителя кода видит исходный текст подстановки
+  (`python3 -c "…os.system('$(echo gh pr merge 1)')"` по-прежнему блок).
+
+### Changed (allow → block)
+
+- `gh api` с неквотированной динамикой любого вида: `-q $((1)) -X GET …`, `--jq $F`,
+  `-q .head.sha $((0))`; с динамическим заголовком или ключом поля: `-H "$h"`,
+  `graphql -F "$k=$v"`. Квотированные формы (`--jq "$F"`, `-f q="… $(date)"`,
+  `-F owner="$O"`) и endpoint в двойных кавычках без метода остаются allow.
+- `gh api` с арифметикой в endpoint (`"repos/o/r/pulls/$((n+1))"`): арифметика отключает
+  доказательство GET по сырым словам.
+- `gh api repos/O/R/issues/$((n)) --jq .title` (было allow по og-85w AC4 в rc.4): по плану
+  P0 AC3 (Q4: неквотированная арифметика в argv gh api); обход — отдельный вызов с
+  литеральным номером.
+- `git push origin $((1))`: второе (отрицательное) чтение арифметики даёт опцию — block,
+  как и в rc.4.
+- Динамика в аргументах `eval`: `eval "$(ssh-agent -s)"`, `eval "$(direnv export bash)"`.
+- Динамический payload оболочки: `bash -c "$cmd"`.
+- Динамическое имя команды: `$cmd`, `"$PY" x.py`, `"$t"` в цикле.
+- `gh api` под `xargs`/`parallel` — безусловно.
+
+### Tests
+
+- Формы fail-open guard (AC1, AC6) — блок с проверкой причины, обязательные allow (AC2),
+  тела подстановок и смены ожиданий allow → block (AC3); F1, S1, G4 — ещё и через
+  `pre-bash.sh`; регрессия Code Review (скан носителя кода, оператор в кавычках у `eval`).
+
 ## [v5.0.0-rc.4] — Slipstream
 
 Ложные блокировки read-only команд в гейте коммита и защите репозитория

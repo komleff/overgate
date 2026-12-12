@@ -580,6 +580,37 @@ else
   no "отрицательных контролей AC4: $NEGATIVE_COUNT, ожидалось 72"
 fi
 
+# --- План P0 (2026-12-11-guard-dynamic-argv), Q1: разметка динамики для guard ------
+# Классификатор маркеры не использует; общий сканер и токенизатор проверяются здесь:
+# подстановка — одно слово, приклеенное к соседним символам, вид и кавычки — в маркере.
+Q1_OUT="$("$PYTHON_RUNNER" - "$CLASSIFIER" <<'PYX'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("classifier", sys.argv[1])
+c = importlib.util.module_from_spec(spec); spec.loader.exec_module(c)
+def kinds(text):
+    tokens = c._tokenize(c._mark_dynamic(text))
+    return [[(kind, quoted) for _, _, kind, quoted in c._dynamic_markers(t)] for t in tokens]
+checks = {
+    "glued": len(c._tokenize(c._mark_dynamic("x$(echo)y"))) == 1,
+    "quoted then unquoted": kinds('"$(echo x)"$(echo)') == [[("C", True), ("C", False)]],
+    "inner quote paren": kinds('-q "$(echo ")")" a') == [[], [("C", True)], []],
+    "arith and procsub": kinds("$((1)) <(echo)") == [[("A", False)], [("P", False)]],
+    "params": kinds('$E "$@" "${a[@]}" ${x}') == [[("V", False)], [("M", True)], [("M", True)], [("V", False)]],
+    "ansi string": kinds("$'-X' $\"-Y\"") == [[("S", False)], [("S", False)]],
+    "single quotes inert": kinds("'$(echo) $E'") == [[]],
+    "payloads unchanged": c._active_substitutions('a "$(echo ")")" `b`')[0] == ['echo ")"', "b"],
+}
+for name, ok in checks.items():
+    print(("OK " if ok else "BAD ") + name)
+PYX
+)"
+while IFS= read -r line; do
+  case "$line" in
+    "OK "*) ok "Q1 разметка: ${line#OK }" ;;
+    *) no "Q1 разметка: $line" ;;
+  esac
+done <<< "$Q1_OUT"
+
 # --- Мутация: снятие защиты awk / возврат носителей в allowlist открывает fail-open -
 # Если снять проверку execution surface у awk ИЛИ вернуть submodule в allowlist,
 # скрытый git commit снова пройдёт как ordinary — эта проверка обязана краснеть.

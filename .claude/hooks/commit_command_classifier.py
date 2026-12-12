@@ -639,6 +639,16 @@ def _read_parenthesized(text: str, opening: int) -> Tuple[str, int, bool]:
         if single:
             index += 1
             continue
+        if double:
+            # Скобка в двойных кавычках подстановку не закрывает: `$(echo ")")` — одна
+            # подстановка (план P0, R1b). Вложенная `$(…)` в кавычках разбирается заново.
+            if text.startswith("$(", index):
+                _, index, closed = _read_parenthesized(text, index + 1)
+                if not closed:
+                    return text[opening + 1 :], len(text), False
+                continue
+            index += 1
+            continue
         if char == "(":
             depth += 1
         elif char == ")":
@@ -732,6 +742,231 @@ def _active_substitutions(command: str) -> Tuple[List[str], bool]:
             continue
         index += 1
     return payloads, uncertain
+
+
+# --- План P0 (2026-12-11-guard-dynamic-argv), Q1: динамика как одно слово-маркер ----
+#
+# Токенизатор режет неквотированные `$(…)`/`<(…)`/`>(…)` по скобкам на отдельные
+# сегменты, а затёртая `$((…))` исчезает из argv: guard терял границы argv простого
+# вызова. Guard поэтому токенизирует текст, где каждый динамический участок заменён
+# маркером: `$` + буквы и цифры, без пунктуации shlex, — маркер приклеивается к
+# соседним символам так же, как исходная запись, и простой вызов остаётся одним
+# сегментом. Вид участка и контекст кавычек записаны в тексте самого маркера: через
+# обёртки (`env`, `command`, `xargs`) проходит только список строк, и отдельная
+# таблица там терялась бы. Классификатор маркеры не использует.
+DYNAMIC_COMMAND = "C"  # $(…), обратные кавычки: значение — любые слова, в т.ч. опции
+DYNAMIC_PROCESS = "P"  # <(…), >(…): одно слово /dev/fd/N
+DYNAMIC_ARITHMETIC = "A"  # $((…)): число
+DYNAMIC_PARAMETER = "V"  # $name, ${…}, $1, $?, …: без кавычек — word splitting и glob
+DYNAMIC_MULTI_WORD = "M"  # $@, $*, ${a[@]} и прочие ${…} с @/*: несколько слов и в кавычках
+DYNAMIC_STRING = "S"  # знак `$` у $'…' и $"…": значение после декодирования неизвестно
+_DYNAMIC_MARKER = re.compile(r"\$OGM([CPAVMS])([QU])([0-9]+)Z")
+_NAME_START = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_")
+_NAME_CHARS = _NAME_START | set("0123456789")
+
+
+def _read_braced(text: str, opening: int) -> Tuple[int, bool]:
+    """Индекс за парной ``}`` раскрытия ``${…}`` и признак закрытия.
+
+    Кавычки, экранирование, вложенные ``$(…)`` и обратные кавычки учитываются по тем
+    же правилам, что в ``_read_parenthesized``: незакрытая запись не размечается и
+    остаётся исходным текстом.
+    """
+
+    depth = 0
+    single = False
+    double = False
+    escaped = False
+    index = opening
+    while index < len(text):
+        char = text[index]
+        if escaped:
+            escaped = False
+            index += 1
+            continue
+        if char == "\\" and not single:
+            escaped = True
+            index += 1
+            continue
+        if char == "'" and not double:
+            single = not single
+            index += 1
+            continue
+        if char == '"' and not single:
+            double = not double
+            index += 1
+            continue
+        if single:
+            index += 1
+            continue
+        if text.startswith("$(", index):
+            _, index, closed = _read_parenthesized(text, index + 1)
+            if not closed:
+                return len(text), False
+            continue
+        if char == "`":
+            close = text.find("`", index + 1)
+            if close < 0:
+                return len(text), False
+            index = close + 1
+            continue
+        if double:
+            index += 1
+            continue
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return index + 1, True
+        index += 1
+    return len(text), False
+
+
+def _dynamic_spans(command: str) -> List[Tuple[int, int, str, bool]]:
+    """Динамические участки текста: (начало, конец, вид, в двойных кавычках).
+
+    Обход кавычек повторяет ``_active_substitutions``: участки подстановок совпадают
+    с теми, чьи тела она извлекает. Сверх подстановок размечаются раскрытия
+    параметров и знак ``$`` у ``$'…'``/``$"…"``. Незакрытая подстановка размечается до
+    конца текста; её неопределённость уже сообщает ``_active_substitutions``.
+    """
+
+    spans: List[Tuple[int, int, str, bool]] = []
+    single = False
+    double = False
+    escaped = False
+    index = 0
+    length = len(command)
+    while index < length:
+        char = command[index]
+        if escaped:
+            escaped = False
+            index += 1
+            continue
+        if char == "\\" and not single:
+            escaped = True
+            index += 1
+            continue
+        if char == "'" and not double:
+            single = not single
+            index += 1
+            continue
+        if char == '"' and not single:
+            double = not double
+            index += 1
+            continue
+        if single:
+            index += 1
+            continue
+
+        if command.startswith("$(", index):
+            _, end, _ = _read_parenthesized(command, index + 1)
+            arithmetic = command.startswith("$((", index) and _is_arithmetic_close(
+                command, end
+            )
+            kind = DYNAMIC_ARITHMETIC if arithmetic else DYNAMIC_COMMAND
+            spans.append((index, end, kind, double))
+            index = end
+            continue
+        if char in "<>" and index + 1 < length and command[index + 1] == "(":
+            _, end, _ = _read_parenthesized(command, index + 1)
+            spans.append((index, end, DYNAMIC_PROCESS, double))
+            index = end
+            continue
+        if char == "`":
+            end = index + 1
+            tick_escaped = False
+            while end < length:
+                if tick_escaped:
+                    tick_escaped = False
+                elif command[end] == "\\":
+                    tick_escaped = True
+                elif command[end] == "`":
+                    break
+                end += 1
+            end = min(end + 1, length)
+            spans.append((index, end, DYNAMIC_COMMAND, double))
+            index = end
+            continue
+        if char == "$" and index + 1 < length:
+            following = command[index + 1]
+            if following == "{":
+                end, closed = _read_braced(command, index + 1)
+                if closed:
+                    body = command[index + 2 : end - 1]
+                    # `${a[@]}`, `${@:2}`, `${!p*}` дают несколько слов и в кавычках;
+                    # прочие `@`/`*` внутри (`${x%@*}`) — тот же вид, это только строже.
+                    kind = (
+                        DYNAMIC_MULTI_WORD
+                        if "@" in body or "*" in body
+                        else DYNAMIC_PARAMETER
+                    )
+                    spans.append((index, end, kind, double))
+                    index = end
+                    continue
+            elif following in _NAME_START:
+                end = index + 2
+                while end < length and command[end] in _NAME_CHARS:
+                    end += 1
+                spans.append((index, end, DYNAMIC_PARAMETER, double))
+                index = end
+                continue
+            elif following in "@*":
+                spans.append((index, index + 2, DYNAMIC_MULTI_WORD, double))
+                index += 2
+                continue
+            elif following.isdigit() or following in "#?$!-":
+                spans.append((index, index + 2, DYNAMIC_PARAMETER, double))
+                index += 2
+                continue
+            elif following in "'\"" and not double:
+                # Размечается только знак `$`: кавычки дальше обходятся как обычно,
+                # поэтому состояние кавычек совпадает с ``_active_substitutions``.
+                spans.append((index, index + 1, DYNAMIC_STRING, False))
+                index += 1
+                continue
+        index += 1
+    return spans
+
+
+def _dynamic_marker(kind: str, quoted: bool, number: int) -> str:
+    return f"$OGM{kind}{'Q' if quoted else 'U'}{number}Z"
+
+
+def _mark_dynamic(source: str) -> str:
+    """Текст для токенизации guard: каждый динамический участок — один маркер."""
+
+    return _mark_dynamic_spans(source)[0]
+
+
+def _mark_dynamic_spans(source: str, first: int = 0) -> Tuple[str, List[Tuple[str, str]]]:
+    """То же, что ``_mark_dynamic``, и пары (маркер, исходный текст участка).
+
+    Нумерация с ``first``: вызывающий держит маркеры разных разборов различимыми и
+    по парам восстанавливает исходный текст для прежних проверок по тексту слов.
+    """
+
+    parts: List[str] = []
+    originals: List[Tuple[str, str]] = []
+    last = 0
+    for number, (start, end, kind, quoted) in enumerate(_dynamic_spans(source), first):
+        marker = _dynamic_marker(kind, quoted, number)
+        parts.append(source[last:start])
+        parts.append(marker)
+        originals.append((marker, source[start:end]))
+        last = end
+    parts.append(source[last:])
+    return "".join(parts), originals
+
+
+def _dynamic_markers(word: str) -> List[Tuple[int, int, str, bool]]:
+    """Маркеры в слове: (начало, конец, вид, в двойных кавычках)."""
+
+    return [
+        (match.start(), match.end(), match.group(1), match.group(2) == "Q")
+        for match in _DYNAMIC_MARKER.finditer(word)
+    ]
 
 
 def _mask_spans(source: str, spans: Sequence[_HeredocSpan]) -> str:

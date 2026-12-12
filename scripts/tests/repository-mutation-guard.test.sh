@@ -461,9 +461,22 @@ expect_allow "og-85w AC3 IFS and arithmetic only in heredoc data" \
 expect_block "og-85w AC3 IFS export with git arithmetic" 'export IFS=1; git push -o $((11)) origin feature'
 expect_block "og-85w AC3 IFS after comment with apostrophe" \
   "$(printf '%s\n%s' "# it's a note" 'IFS=1; gh api repos/O/R/issues/$((n)) --jq .title')"
+# Code Review 2ee240c, B3: раскрытие, присваивающее IFS, — маркер Q1, и признак `IFS`
+# ищется в исходном тексте участка, а не в тексте маркера (на f61dc6a rc=2, на 2ee240c rc=0).
+OG85W_IFS="IFS with arithmetic expansion cannot prove gh/git argv"
+expect_block_reason "og-85w B3 \${IFS:=0} push" ': ${IFS:=0}; git push -o $((101)) HEAD:main' "$OG85W_IFS"
+expect_block_reason "og-85w B3 \${IFS=0} push" ': ${IFS=0}; git push -o $((101)) HEAD:main' "$OG85W_IFS"
+expect_block_reason "og-85w B3 assignment from \${IFS:=0}" 'x=${IFS:=0}; git push -o $((101)) HEAD:main' "$OG85W_IFS"
+expect_block_reason "og-85w B3 quoted \${IFS:=0}" 'echo "${IFS:=0}"; git push -o $((101)) HEAD:main' "$OG85W_IFS"
+expect_block_reason "og-85w B3 set -- \${IFS:=0}" 'set -- ${IFS:=0}; git push -o $((101)) HEAD:main' "$OG85W_IFS"
+expect_block_reason "og-85w B3 unset then \${IFS:=0}" 'v=I; unset "${v}FS"; : ${IFS:=0}; git push -o $((101)) HEAD:main' "$OG85W_IFS"
+# Смежная форма — присваивание IFS внутри арифметики (пробел и на f61dc6a).
+expect_block_reason "og-85w B3 \$((IFS=0)) push" ': $((IFS=0)); git push -o $((101)) HEAD:main' "$OG85W_IFS"
 # AC4: read-only формы с арифметикой — без ложного блока.
 expect_allow "og-85w AC4 literal GET with --jq" 'gh api repos/O/R/pulls/1 --jq .title'
-expect_allow "og-85w AC4 arithmetic issue GET" 'gh api repos/O/R/issues/$((n)) --jq .title'
+# Смена ожидания по плану P0 AC3 (Q4: неквотированная арифметика в argv gh api) — было
+# allow, становится block; обход — отдельный вызов с литеральным номером.
+expect_block_reason "og-85w AC4 arithmetic issue GET" 'gh api repos/O/R/issues/$((n)) --jq .title' "dynamic gh api argument cannot prove safety"
 expect_allow "og-85w AC4 echo arithmetic" 'echo $((1+2))'
 expect_allow "og-85w AC4 gh pr view arithmetic" 'gh pr view $((n))'
 expect_allow "og-85w AC4 git log arithmetic" 'git log -n $((n+1)) --oneline'
@@ -833,6 +846,144 @@ ansi_hook "dangerous alias in Cyrillic path" 2 "git ship"
 ansi_hook "invalid UTF-8 alias value" 2 "git badutf8"
 printf 'ref: refs/heads/b\377\n' > "$CYR_REPO/.git/HEAD"
 ansi_hook "invalid UTF-8 current branch" 2 "git push"
+
+# --- P0 (план 2026-12-11-guard-dynamic-argv): подстановка разрезает или сдвигает argv --
+# AC1: каждая форма проходила guard на `main` a2dc694 (rc=0). Подстановка в тексте для
+# токенизации теперь — одно слово-маркер (Q1), а argv `gh api` обязан быть доказуемо
+# статическим (Q4); отказ называет динамическое слово.
+GH_DYN="dynamic gh api argument cannot prove safety"
+P0_PUSH="direct update of protected branch"
+expect_block_reason "P0 AC1 V2 -t arithmetic PUT" 'n=1/merge; gh api -t $((1)) --method PUT "repos/O/R/pulls/$n"' "$GH_DYN"
+expect_block_reason "P0 AC1 V3 -q arithmetic PUT" 'n=1/merge; gh api -q $((1)) --method PUT "repos/O/R/pulls/$n"' "$GH_DYN"
+expect_block_reason "P0 AC1 V4 --jq arithmetic PUT" 'n=1/merge; gh api --jq $((1)) --method PUT "repos/O/R/pulls/$n"' "$GH_DYN"
+expect_block_reason "P0 AC1 F1 --template arithmetic PUT" 'n=1/merge; gh api --template $((1)) --method PUT "repos/O/R/pulls/$n"' "$GH_DYN"
+expect_block_reason "P0 AC1 M2 -q arithmetic -X PUT" 'gh api -q $((1)) -X PUT "repos/O/R/pulls/$n"' "$GH_DYN"
+expect_block_reason "P0 AC1 M5 -q arithmetic --method DELETE" 'gh api -q $((1)) --method DELETE "repos/o/r/git/refs/heads/$B"' "$GH_DYN"
+expect_block_reason "P0 AC1 M7 -q arithmetic endpoint then --method=" 'gh api -q $((1)) "repos/o/r/git/refs/heads/$B" --method=DELETE' "$GH_DYN"
+expect_block_reason "P0 AC1 F7r -q cmdsub --method=" 'gh api -q $(echo .) --method=DELETE "repos/o/r/git/refs/heads/$B"' "$GH_DYN"
+expect_block_reason "P0 AC1 Q5 --jq cmdsub --method=" 'gh api --jq $(echo .) --method=DELETE "repos/o/r/git/refs/heads/$B"' "$GH_DYN"
+expect_block_reason "P0 AC1 Q9 -q cmdsub -X DELETE" 'gh api -q $(echo .) -X DELETE "repos/o/r/git/refs/heads/$B"' "$GH_DYN"
+expect_block_reason "P0 AC1 V8 -q procsub --method=" 'gh api -q <(echo) --method=DELETE "repos/o/r/git/refs/heads/$B"' "$GH_DYN"
+expect_block_reason "P0 AC1 W9 env wrapper cmdsub" 'env A=1 gh api -q $(echo .) --method=DELETE "repos/o/r/git/refs/heads/$B"' "$GH_DYN"
+expect_block_reason "P0 AC1 W10 command wrapper cmdsub" 'command gh api -q $(echo .) --method=DELETE "repos/o/r/git/refs/heads/$B"' "$GH_DYN"
+expect_block_reason "P0 AC1 S1 empty cmdsub after endpoint -X" 'gh api repos/o/r/git/refs/heads/main $(echo) -X DELETE' "$GH_DYN"
+expect_block_reason "P0 AC1 S2 empty cmdsub after endpoint --method=" 'gh api repos/o/r/git/refs/heads/main $(echo) --method=DELETE' "$GH_DYN"
+expect_block_reason "P0 AC1 S9r -q cmdsub -XDELETE" 'gh api repos/o/r/git/refs/heads/main -q $(echo .) -XDELETE' "$GH_DYN"
+expect_block_reason "P0 AC1 S3 cmdsub PATCH state" 'gh api repos/o/r/pulls/1 $(echo) -X PATCH -f state=closed' "$GH_DYN"
+expect_block_reason "P0 AC1 Q11 -q cmdsub PATCH state" 'gh api -q $(echo .) --method=PATCH "repos/o/r/pulls/$n" -f state=closed' "$GH_DYN"
+expect_block_reason "P0 AC1 G4 push -o arithmetic" 'git push -o $((1)) origin HEAD:main' "$P0_PUSH"
+expect_block_reason "P0 AC1 G5 push --push-option arithmetic" 'git push --push-option $((1)) origin HEAD:main' "$P0_PUSH"
+expect_block_reason "P0 AC1 R1a quoted cmdsub with inner quotes" 'gh api -q "$(echo "a b")" --method DELETE "repos/o/r/git/refs/heads/$B"' "$GH_DYN"
+expect_block_reason "P0 AC1 R1b quoted cmdsub with inner paren" 'gh api -q "$(echo ")")" --method DELETE "repos/o/r/git/refs/heads/$B"' "$GH_DYN"
+expect_block_reason "P0 AC1 R2a cmdsub injects -XDELETE" 'gh api repos/o/r/git/refs/heads/main $(echo -XDELETE)' "$GH_DYN"
+expect_block_reason "P0 AC1 R2b -q cmdsub injects -XDELETE" 'gh api repos/o/r/git/refs/heads/main -q $(echo . -XDELETE)' "$GH_DYN"
+expect_block_reason "P0 AC1 R3a push -o multiword cmdsub" 'git push -o $(echo 1 origin) HEAD:main' "$P0_PUSH"
+# R3b (v0.6.2): любая неквотированная динамика, кроме арифметики, — тоже неизвестное
+# число слов; rc=0 на a2dc694 и 103aad1.
+expect_block_reason "P0 AC6 R3b push -o multiword variable" 'X="1 origin"; git push -o $X HEAD:main' "$P0_PUSH"
+# Регрессия allow (v0.6.2): обычные push рабочей ветки с динамикой.
+expect_allow "P0 push quoted branch variable" 'git push origin "$BRANCH"'
+expect_allow "P0 push unquoted branch variable" 'git push origin $BRANCH'
+expect_allow "P0 push braced branch variable" 'git push origin ${BRANCH}'
+expect_allow "P0 push remote and branch variables" 'git push $REMOTE $BRANCH'
+expect_allow "P0 push -u HEAD" 'git push -u origin HEAD'
+expect_allow "P0 push -u feature branch" 'git push -u origin feature/x'
+expect_allow "P0 push current branch cmdsub" 'git push origin $(git branch --show-current)'
+# Смена ожидания по плану P0 AC3: второе (отрицательное) чтение арифметики og-85w даёт
+# опцию `-1` — block, как на main f61dc6a.
+expect_block "P0 push arithmetic refspec" 'git push origin $((1))'
+
+# AC6 (Q4, Q5): тоже rc=0 на a2dc694 до правки.
+P0_EP="repos/o/r/git/refs/heads/main"
+P0_E1A='gh api --method=DELETE "repos/o/r/git/refs/heads/$B"'
+P0_CMD='cmd="g""h api -X DELETE repos/o/r/git/refs/heads/$B"'
+expect_block_reason "P0 AC6 U3a unquoted variable after endpoint" "E=-XDELETE; gh api $P0_EP \$E" "$GH_DYN"
+expect_block_reason "P0 AC6 U3b -q unquoted variable" "gh api $P0_EP -q \$E" "$GH_DYN"
+expect_block_reason "P0 AC6 U3c -H unquoted variable" "gh api $P0_EP -H \$E" "$GH_DYN"
+expect_block_reason "P0 AC6 X3 quoted \$@" "set -- -X DELETE; gh api $P0_EP \"\$@\"" "$GH_DYN"
+expect_block_reason "P0 AC6 X3 quoted array [@]" "a=(-X DELETE); gh api $P0_EP \"\${a[@]}\"" "$GH_DYN"
+expect_block_reason "P0 AC6 X3 ANSI-C string" "gh api $P0_EP \$'-XDELETE'" "$GH_DYN"
+expect_block_reason "P0 AC6 X3 locale string" "gh api $P0_EP \$\"-XDELETE\"" "$GH_DYN"
+expect_block_reason "P0 AC6 X3 brace with empty alternative" "gh api $P0_EP {-XDELETE,}" "$GH_DYN"
+expect_block_reason "P0 AC6 X3 brace two words" "gh api $P0_EP {-X,DELETE}" "$GH_DYN"
+expect_block_reason "P0 AC6 X3 bracket glob" "gh api $P0_EP [-]XDELETE" "$GH_DYN"
+expect_block_reason "P0 AC6 X3 question glob" "gh api $P0_EP ?XDELETE" "$GH_DYN"
+expect_block_reason "P0 AC6 E1a eval single-quoted" "eval '$P0_E1A'" "$GH_DYN"
+expect_block_reason "P0 AC6 E1d eval double-quoted escapes" 'eval "gh api --method=DELETE \"repos/o/r/git/refs/heads/\$B\""' "$GH_DYN"
+expect_block_reason "P0 AC6 E1e eval literal words" "eval gh api --method=DELETE '\"repos/o/r/git/refs/heads/\$B\"'" "$GH_DYN"
+expect_block_reason "P0 AC6 X4 eval assembled g\"\"h" "$P0_CMD; eval \"\$cmd\"" "dynamic eval argument cannot prove safety"
+expect_block_reason "P0 AC6 X4 eval assembled \${g}h" 'g=g; cmd="${g}h api -X DELETE repos/o/r/git/refs/heads/$B"; eval "$cmd"' "dynamic eval argument cannot prove safety"
+expect_block_reason "P0 AC6 X4 eval --" "eval -- '$P0_E1A'" "$GH_DYN"
+expect_block_reason "P0 AC6 X4 builtin eval" "builtin eval '$P0_E1A'" "$GH_DYN"
+expect_block_reason "P0 AC6 X4 command eval" "command eval '$P0_E1A'" "$GH_DYN"
+P0_E1A_ESCAPED='gh api --method=DELETE \"repos/o/r/git/refs/heads/\$B\"'
+expect_block_reason "P0 AC6 X4 nested eval" "eval \"eval '$P0_E1A_ESCAPED'\"" "$GH_DYN"
+# Без экранирования внутренние кавычки закрывают внешние, и `$B` раскрывает уже внешняя
+# оболочка: аргумент eval динамический.
+expect_block_reason "P0 AC6 X4 nested eval outer expansion" "eval \"eval '$P0_E1A'\"" "dynamic eval argument cannot prove safety"
+expect_block_reason "P0 AC6 X5 bash -c dynamic payload" "$P0_CMD; bash -c \"\$cmd\"" "dynamic shell -c payload cannot prove safety"
+expect_block_reason "P0 AC6 X5 bare dynamic executable" "$P0_CMD; \$cmd" "dynamic executable name cannot prove safety"
+expect_block_reason "P0 AC6 Y2 xargs appends -XDELETE" "echo -XDELETE | xargs gh api $P0_EP" "$GH_DYN"
+expect_block_reason "P0 AC6 Y2 xargs appends -X DELETE" "printf '%s\n' -X DELETE | xargs gh api $P0_EP" "$GH_DYN"
+
+# Code Review 6f44bd5, B1: маркер не стирает тело квотированной подстановки из argv
+# носителя кода — прежний скан литералов видит исходный текст (на a2dc694 rc=2).
+CR_OPAQUE="opaque executable contains protected repository mutation"
+expect_block_reason "P0 CR B1 python os.system cmdsub" "python3 -c \"import os; os.system('\$(echo gh pr merge 1)')\"" "$CR_OPAQUE"
+expect_block_reason "P0 CR B1 awk system git push" 'awk "BEGIN{system(\"$(echo git push origin HEAD:main)\")}"' "$CR_OPAQUE"
+expect_block_reason "P0 CR B1 awk system gh api DELETE" "awk \"BEGIN{system(\\\"\$(printf '%s' 'gh api -X DELETE repos/o/r/git/refs/heads/main')\\\")}\"" "$CR_OPAQUE"
+expect_block_reason "P0 CR B1 node execSync" "node -e \"require('child_process').execSync('\$(echo gh pr merge 1)')\"" "$CR_OPAQUE"
+expect_block_reason "P0 CR B1 ruby system" "ruby -e \"system('\$(echo gh pr merge 1)')\"" "$CR_OPAQUE"
+expect_block_reason "P0 CR B1 awk backticks" 'awk "BEGIN{system(\"`echo gh pr merge 1`\")}"' "$CR_OPAQUE"
+# B2: оператор в кавычках — слово argv eval, а не граница команды (на a2dc694 rc=0).
+CR_EVAL="quoted shell operator in eval arguments cannot prove safety"
+expect_block_reason "P0 CR B2 eval quoted ;" "eval 'echo hi' ';' 'gh pr merge 1'" "$CR_EVAL"
+expect_block_reason "P0 CR B2 eval quoted ; gh api DELETE" "eval 'true' ';' 'gh api -X DELETE repos/o/r/git/refs/heads/main'" "$CR_EVAL"
+expect_block_reason "P0 CR B2 eval quoted &&" "eval 'true' '&&' 'git push origin HEAD:main'" "$CR_EVAL"
+expect_block_reason "P0 CR B2 eval quoted |" "eval true '|' 'gh pr merge 1'" "$CR_EVAL"
+expect_block_reason "P0 CR B2 eval escaped &&" "eval true \\&\\& 'gh pr merge 1'" "$CR_EVAL"
+expect_block_reason "P0 CR B2 eval escaped ;" "eval true \\; 'gh pr merge 1'" "$CR_EVAL"
+expect_block_reason "P0 CR B2 command eval quoted ;" "command eval true ';' 'gh pr merge 1'" "$CR_EVAL"
+
+# AC2 и allow AC6: обязательный allow (K9–K11 — на базе после merge #31).
+expect_allow "P0 AC2 A5 quoted cmdsub in -f value" 'gh api -X GET search/issues -f q="repo:o/r is:open $(date +%F)"'
+expect_allow "P0 AC2 A6 graphql quoted cmdsub query" 'gh api graphql -f query="$(cat q.graphql)"'
+expect_allow "P0 AC2 A14 --jq quoted cmdsub" 'gh api --jq "$(cat filter.jq)" repos/o/r/pulls'
+expect_allow "P0 AC2 K1 single-quoted jq" "gh api repos/o/r/pulls --jq '.[].number'"
+expect_allow "P0 AC2 K2q quoted jq variable" 'gh api repos/o/r/pulls --jq "$F"'
+expect_allow "P0 AC2 K3 paginate jq" "gh api --paginate repos/o/r/pulls --jq '.[].title'"
+expect_allow "P0 AC2 K4 GET fields and -q" 'gh api -X GET search/issues -f q=x -q .total_count'
+expect_allow "P0 AC2 K6 graphql query and -F owner" 'gh api graphql -f query="$(cat q.graphql)" -F owner="$O"'
+expect_allow "P0 AC2 K7 env wrapper quoted jq" 'env A=1 gh api repos/o/r/pulls --jq "$F"'
+# K8 вне AC2 по v0.6.2: блокирует прежняя P1-проверка.
+expect_allow "P0 AC2 K9 loop quoted endpoint" 'for n in 1 2; do gh api "repos/O/R/pulls/$n" --jq .title; done'
+expect_allow "P0 AC2 K10 partly quoted endpoint" 'gh api repos/O/R/pulls/"$n" --jq .title'
+expect_allow "P0 AC2 K11 quoted endpoint paginate" "gh api \"repos/O/R/pulls/\$n\" --paginate --jq '.[].sha'"
+expect_allow "P0 AC2 K12 --jq= quoted" 'gh api repos/o/r/pulls --jq="$F"'
+expect_allow "P0 AC2 K13 REST field file" 'gh api repos/o/r/issues/1/comments -F body="@$f"'
+expect_allow "P0 AC6 eval literal echo" "eval 'echo hi'"
+expect_allow "P0 AC6 eval literal ls" 'eval "ls -la"'
+
+# AC3: тела подстановок по-прежнему проверяются (BODY1–BODY5).
+expect_block "P0 AC3 BODY1 cmdsub inside arithmetic" 'echo $(( $(gh api repos/o/r/git/refs/heads/main -X DELETE) ))'
+expect_block "P0 AC3 BODY2 backticks" 'echo `gh api repos/o/r/git/refs/heads/main -X DELETE`'
+expect_block "P0 AC3 BODY3 quoted cmdsub" 'echo "$(gh api repos/o/r/git/refs/heads/main -X DELETE)"'
+expect_block "P0 AC3 BODY4 process substitution" 'cat <(gh api repos/o/r/git/refs/heads/main -X DELETE)'
+expect_block "P0 AC3 BODY5 backticks inside arithmetic" 'echo $(( `gh api repos/o/r/git/refs/heads/main -X DELETE` ))'
+# AC3: смена ожидания по плану P0 AC3 — было allow, становится block (Q4, Q5).
+expect_block_reason "P0 AC3 C1 arithmetic with -X GET" 'gh api -q $((1)) -X GET "repos/o/r/pulls/$n"' "$GH_DYN"
+# Арифметика отключает сырые слова P4 (Q3), v0.6.2.
+expect_block "P0 AC3 quoted arithmetic in endpoint" 'gh api "repos/o/r/pulls/$((n+1))" --jq .title'
+expect_block_reason "P0 AC3 K2 unquoted jq variable" 'gh api repos/o/r/pulls --jq $F' "$GH_DYN"
+expect_block_reason "P0 AC3 K5 unquoted arithmetic without method" 'gh api repos/o/r/pulls/1 -q .head.sha $((0))' "$GH_DYN"
+expect_block_reason "P0 AC3 -H quoted variable" 'gh api repos/o/r/pulls -H "$h"' "$GH_DYN"
+expect_block_reason "P0 AC3 -F dynamic key" 'gh api graphql -F "$k=$v"' "$GH_DYN"
+expect_block_reason "P0 AC3 eval ssh-agent" 'eval "$(ssh-agent -s)"' "dynamic eval argument cannot prove safety"
+expect_block_reason "P0 AC3 eval direnv" 'eval "$(direnv export bash)"' "dynamic eval argument cannot prove safety"
+expect_block_reason "P0 AC3 bash -c variable" 'bash -c "$cmd"' "dynamic shell -c payload cannot prove safety"
+expect_block_reason "P0 AC3 bare variable command" '$cmd' "dynamic executable name cannot prove safety"
+expect_block_reason "P0 AC3 quoted variable command" '"$PY" x.py' "dynamic executable name cannot prove safety"
+expect_block_reason "P0 AC3 loop variable command" 'for t in scripts/tests/*.test.sh; do "$t"; done' "dynamic executable name cannot prove safety"
 
 # og-5l6 (AC-02): маршрут `nt` и выбор Git Bash — модульный тест того же шага.
 if "$RUNNER" "$ROOT/scripts/tests/guard-git-bash-route.test.py"; then

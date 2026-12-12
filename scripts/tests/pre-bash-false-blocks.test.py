@@ -75,6 +75,19 @@ BLOCK_CONTROLS = [
     'gh api --method DELETE "repos/{owner}/{repo}/git/refs/heads/{branch}"',
 ]
 
+# План P0 (2026-12-11-guard-dynamic-argv), AC1: на main a2dc694 проходили все хуки;
+# теперь их блокирует сам guard (V8 здесь не проверяется — его держит классификатор).
+# Причина сверяется: фикстура стоит на `main`, и G4 без неё блокировался бы правилом
+# «push from protected branch», а не разбором refspec.
+GUARD_P0_BLOCKS = [
+    ('n=1/merge; gh api --template $((1)) --method PUT "repos/O/R/pulls/$n"',  # F1
+     "dynamic gh api argument cannot prove safety"),
+    ("gh api repos/o/r/git/refs/heads/main $(echo) -X DELETE",  # S1
+     "dynamic gh api argument cannot prove safety"),
+    ("git push -o $((1)) origin HEAD:main",  # G4
+     "direct update of protected branch"),
+]
+
 
 class DispatcherFalseBlocks(unittest.TestCase):
     @classmethod
@@ -135,6 +148,15 @@ class DispatcherFalseBlocks(unittest.TestCase):
                 code, err, launched = self.dispatch(command)
                 self.assertEqual(code, 2, err)
                 self.assertTrue(launched and launched[0] == GUARD, err)
+
+    def test_p0_forms_blocked_by_guard(self):
+        for command, reason in GUARD_P0_BLOCKS:
+            with self.subTest(command=command):
+                code, err, launched = self.dispatch(command)
+                self.assertEqual(code, 2, err)
+                # Блокирует именно guard: после него проверки не запускались.
+                self.assertEqual(launched, [GUARD], err)
+                self.assertIn(reason, err)
 
 
 if __name__ == "__main__":

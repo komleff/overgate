@@ -493,6 +493,15 @@ _RAW_WHITESPACE = frozenset(" \t\r")
 _RAW_EXPANSION_CHARACTERS = frozenset("$`")
 _RAW_PATTERN_CHARACTERS = frozenset("*?[]{}")
 
+# Контекст кавычек каждого символа значения слова (план P0, Q4). Вид символа
+# (`kinds`) не отличает буквальный символ в кавычках от буквального символа вне
+# их, а правила статического argv спрашивают именно это: активен ли glob/фигурная
+# скобка и целиком ли значение в двойных кавычках.
+QUOTE_NONE = "U"
+QUOTE_DOUBLE = "D"
+QUOTE_SINGLE = "S"
+QUOTE_ESCAPED = "E"
+
 
 @dataclass(frozen=True)
 class ShellWord:
@@ -500,6 +509,8 @@ class ShellWord:
 
     value: str
     kinds: Tuple[str, ...]
+    # Контекст кавычек каждого символа (QUOTE_*); пусто — неизвестен.
+    quotes: Tuple[str, ...] = ()
 
     @property
     def dynamic(self) -> bool:
@@ -532,13 +543,17 @@ def _raw_tokens(text: str) -> Optional[List[Tuple[ShellWord, int, int, bool]]]:
             while end < length and text[end] in _RAW_PUNCTUATION:
                 end += 1
             run = text[index:end]
-            tokens.append((ShellWord(run, (LITERAL,) * len(run)), index, end, True))
+            tokens.append((
+                ShellWord(run, (LITERAL,) * len(run), (QUOTE_NONE,) * len(run)),
+                index, end, True,
+            ))
             index = end
             continue
 
         start = index
         chars: List[str] = []
         kinds: List[str] = []
+        quotes: List[str] = []
         while index < length:
             char = text[index]
             if char in _RAW_WHITESPACE or char in _RAW_PUNCTUATION:
@@ -550,6 +565,7 @@ def _raw_tokens(text: str) -> Optional[List[Tuple[ShellWord, int, int, bool]]]:
                 body = text[index + 1 : close]
                 chars.extend(body)
                 kinds.extend([LITERAL] * len(body))
+                quotes.extend([QUOTE_SINGLE] * len(body))
                 index = close + 1
                 continue
             if char == '"':
@@ -571,14 +587,17 @@ def _raw_tokens(text: str) -> Optional[List[Tuple[ShellWord, int, int, bool]]]:
                         if following not in '\\"':
                             chars.append("\\")
                             kinds.append(LITERAL)
+                            quotes.append(QUOTE_DOUBLE)
                         chars.append(following)
                         kinds.append(LITERAL)
+                        quotes.append(QUOTE_DOUBLE)
                         index += 2
                         continue
                     chars.append(char)
                     kinds.append(
                         QUOTED_EXPANSION if char in _RAW_EXPANSION_CHARACTERS else LITERAL
                     )
+                    quotes.append(QUOTE_DOUBLE)
                     index += 1
                 continue
             if char == "\\":
@@ -586,9 +605,11 @@ def _raw_tokens(text: str) -> Optional[List[Tuple[ShellWord, int, int, bool]]]:
                     return None
                 chars.append(text[index + 1])
                 kinds.append(LITERAL)
+                quotes.append(QUOTE_ESCAPED)
                 index += 2
                 continue
             chars.append(char)
+            quotes.append(QUOTE_NONE)
             if char in _RAW_EXPANSION_CHARACTERS:
                 kinds.append(EXPANSION)
             elif char in _RAW_PATTERN_CHARACTERS:
@@ -596,7 +617,9 @@ def _raw_tokens(text: str) -> Optional[List[Tuple[ShellWord, int, int, bool]]]:
             else:
                 kinds.append(LITERAL)
             index += 1
-        tokens.append((ShellWord("".join(chars), tuple(kinds)), start, index, False))
+        tokens.append((
+            ShellWord("".join(chars), tuple(kinds), tuple(quotes)), start, index, False,
+        ))
     return tokens
 
 
