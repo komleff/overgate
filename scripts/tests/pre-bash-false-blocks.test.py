@@ -158,6 +158,22 @@ class DispatcherFalseBlocks(unittest.TestCase):
                 self.assertEqual(launched, [GUARD], err)
                 self.assertIn(reason, err)
 
+    def test_push_plan_forms_blocked_by_guard(self):
+        # План push (2026-12-12-guard-push-dynamic-branch), AC1: D1, D8 и смена каталога.
+        # Фикстура — репозиторий на защищённой ветке по умолчанию (main/master).
+        dynamic = "dynamic git push refspec cannot prove protected branch safety"
+        forms = [
+            ('X="HEAD:main"; git push origin $X', dynamic),  # D1
+            ("git push origin HEAD", "direct update of protected branch"),  # D8
+            (f"cd '{self.tree}' && git push origin HEAD", dynamic),
+        ]
+        for command, reason in forms:
+            with self.subTest(command=command):
+                code, err, launched = self.dispatch(command)
+                self.assertEqual(code, 2, err)
+                self.assertEqual(launched, [GUARD], err)
+                self.assertIn(reason, err)
+
 
 if __name__ == "__main__":
     unittest.main()
