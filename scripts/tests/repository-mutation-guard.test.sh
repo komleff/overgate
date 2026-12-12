@@ -1293,13 +1293,19 @@ expect_block_reason "og-pzl AC3 #2" 'count=$(grep -c x f); [[ $count -gt 0 ]]' "
 expect_block_reason "og-pzl AC3 #3" 'echo $(( $(wc -l <f)+1 ))' "$INDIRECT"
 expect_block_reason "og-pzl AC3 #4" 'PS1='\''x'\''; echo "${PS1@P}"' "$INDIRECT"
 # RD1/RE-A1: все встроенные переменные с атрибутом `i` без `r` работающего bash входят в
-# перечень guard (включение: в bash 3.2 нет BASHPID и SRANDOM).
-if "$RUNNER" - "$ROOT" <<'PY'
+# перечень guard (включение: в bash 3.2 нет BASHPID и SRANDOM). Bash < 4 (macOS 3.2) атрибут
+# `i` встроенных переменных в `declare -p` не сообщает: тогда явный skip, не fail и не pass.
+# Версия берётся у того же bash, что исполняет `declare -p` (`env -i bash`).
+"$RUNNER" - "$ROOT" <<'PY'
 import importlib.util, re, subprocess, sys
+bash = ["env", "-i", "bash", "--norc", "--noprofile", "-c"]
+major = subprocess.run(bash + ['echo "${BASH_VERSINFO[0]}"'], capture_output=True, text=True).stdout.strip()
+if not major.isdigit() or int(major) < 4:
+    print(f"bash major={major!r}")
+    raise SystemExit(77)
 spec = importlib.util.spec_from_file_location("c", sys.argv[1] + "/.claude/hooks/commit_command_classifier.py")
 c = importlib.util.module_from_spec(spec); spec.loader.exec_module(c)
-out = subprocess.run(["env", "-i", "bash", "--norc", "--noprofile", "-c", "declare -p"],
-                     capture_output=True, text=True).stdout
+out = subprocess.run(bash + ["declare -p"], capture_output=True, text=True).stdout
 found = set()
 for line in out.splitlines():
     m = re.match(r"declare -(\S+) ([A-Za-z_][A-Za-z0-9_]*)", line)
@@ -1309,7 +1315,9 @@ missing = found - set(c.ARITHMETIC_BUILTIN_VARIABLES)
 if missing or not found:
     raise SystemExit(f"missing={sorted(missing)} found={sorted(found)}")
 PY
-then printf 'PASS og-pzl RD1 builtin integer variables covered\n'; pass=$((pass+1))
+rd1_rc=$?
+if [ "$rd1_rc" -eq 0 ]; then printf 'PASS og-pzl RD1 builtin integer variables covered\n'; pass=$((pass+1))
+elif [ "$rd1_rc" -eq 77 ]; then printf 'SKIP og-pzl RD1: skip RD1: bash < 4 не сообщает атрибут i\n'
 else printf 'FAIL og-pzl RD1 builtin integer variables not covered\n' >&2; fail=$((fail+1)); fi
 # AC4: Codex — та же команда, что в .codex/hooks.json, блокирует сама (без commit-гейта).
 codex_rc() {
