@@ -39,6 +39,9 @@
   push без refspec), при `--repo` проверяется и разбор, где первый позиционный аргумент —
   repository; шаблонный (`'refs/heads/*:refs/heads/*'`) и matching (`:`) refspec — отказ,
   как `--all`; `git symbolic-ref refs/heads/<ветка> refs/heads/main` — отказ, как `update-ref`.
+  Именованный дескриптор (`git push origin {fd}>/dev/null`) снимается, как цифровой;
+  `head`/`Head` — не `HEAD`: такой refspec и `git symbolic-ref head …` на защищённую
+  ветку — отказ.
 
 ### Changed (allow → block)
 

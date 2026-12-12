@@ -188,6 +188,8 @@ _PROTECTED_PUSH_SHORT = {"heads/main", "heads/master"}
 # R2: допустимые перенаправления в сегментах команды с `HEAD`/`@` и push без refspec.
 _REDIRECT_CHARS = set("<>&|0123456789")
 # R1: квотированное значение опции push — только простое `"$NAME"` или `"${NAME}"`.
+# Re-review PR #35, B5: дескриптор перенаправления — цифры или имя bash `{fd}`.
+_REDIRECT_FD = re.compile(r"[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\}")
 _SIMPLE_PARAMETER = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})")
 _PUSH_VALUE_PREFIXES = (
     "--repo=", "--receive-pack=", "--exec=", "--push-option=",
@@ -328,7 +330,18 @@ def _push_ref_is_head(token: str) -> bool:
     source, separator, destination = token.partition(":")
     if separator and destination:
         return False
-    return source.lower() == "head" or source == "@"
+    return source in ("HEAD", "@")
+
+
+def _push_ref_case_head(token: str) -> bool:
+    """Re-review PR #35, B6: src, отличный от `HEAD` только регистром (`head`, `Head`).
+
+    На Linux это отдельная ссылка (`.git/head` бывает symref на `main`), на ФС без учёта
+    регистра — сам `HEAD`. Подставлять текущую ветку нельзя: отказ (fail-closed).
+    """
+
+    source = token.lstrip("+").partition(":")[0]
+    return source.lower() == "head" and source != "HEAD"
 
 
 def _git_context_assignment(word: str) -> bool:
@@ -684,7 +697,7 @@ def _push_strip_redirects(tail: Sequence[str]) -> List[str]:
     while index < len(tail):
         word = tail[index]
         if any(char in "<>" for char in word) and set(word) <= _REDIRECT_CHARS:
-            if result and result[-1].isdigit():
+            if result and _REDIRECT_FD.fullmatch(result[-1]):
                 result.pop()
             index += 2
             continue
@@ -1036,6 +1049,8 @@ def _check_git_once(
         # R1 (план push): значение remote/refspec, известное только при запуске, не
         # доказано. Прежние литеральные причины выше сохраняются.
         _push_require_static(argv_tail, shape_words)
+        if any(_push_ref_case_head(token) for token in refspecs):
+            raise _push_dynamic_error("refspec differs from HEAD only by letter case")
         head_refs = [token for token in refspecs if _push_ref_is_head(token)]
         no_refspec = any(not variant for variant in refspec_variants)
         if head_refs or no_refspec:
@@ -1067,7 +1082,7 @@ def _check_git_once(
         operands = _symbolic_ref_operands(tail)
         if (
             len(operands) >= 2
-            and operands[0].upper() != "HEAD"
+            and operands[0] != "HEAD"
             and _is_protected_push_ref(operands[1])
         ):
             return "local protected ref mutation is forbidden for AI agents"
@@ -2402,7 +2417,7 @@ def _strip_allowed_redirects(words: Sequence[str]) -> List[str] | None:
             index += 3
             continue
         if word == ">" and words[index + 1 : index + 2] == ["/dev/null"] and not (
-            result and result[-1].isdigit()
+            result and _REDIRECT_FD.fullmatch(result[-1])
         ):
             index += 2
             continue

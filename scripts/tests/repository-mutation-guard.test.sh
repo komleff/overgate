@@ -1017,7 +1017,9 @@ w_block "AC1 D7 brace refspec" 'git push origin HEAD:{main,x}' "$PUSH_DYN"
 p1_expect "$P1_MAIN" "AC1 D8 HEAD on main" 2 'git push origin HEAD' "$PUSH_PROTECTED"
 p1_expect "$P1_MAIN" "AC1 @ on main" 2 'git push origin @' "$PUSH_PROTECTED"
 p1_expect "$P1_MAIN" "AC1 HEAD: on main" 2 'git push origin HEAD:' "$PUSH_PROTECTED"
-p1_expect "$P1_MAIN" "AC1 lowercase head on main" 2 'git push origin head' "$PUSH_PROTECTED"
+# Code Review PR #35, B6: `head` не равно `HEAD` — на Linux это может быть symref
+# `.git/head`; refspec, отличный от `HEAD` только регистром, — отказ R2 (fail-closed).
+p1_expect "$P1_MAIN" "AC1 lowercase head on main" 2 'git push origin head' "$PUSH_DYN"
 p1_expect "$P1_DETACHED" "AC1 HEAD in detached HEAD" 2 'git push origin HEAD' "$PUSH_DYN"
 # D9: push без refspec на `main` — block и до правки (контроль).
 p1_expect "$P1_MAIN" "AC1 D9 push without refspec on main" 2 'git push origin'
@@ -1105,6 +1107,17 @@ w_block "CR35 B3 pattern into ma*" "git push origin 'feature/*:refs/heads/ma*'"
 w_block "CR35 B3 matching refspec" 'git push origin :'
 # B4: символическая ссылка-ветка на защищённую ветку в той же команде.
 w_block "CR35 B4 symbolic-ref alias to main" 'git symbolic-ref refs/heads/alias refs/heads/main && git push origin alias'
+
+# Re-review PR #35 на d1d3f2c (RED rc=0 на d1d3f2c).
+# B5: именованный дескриптор `{fd}>` — перенаправление, а не refspec.
+m_block "CR35 B5 {fd}>/dev/null on main" 'git push origin {fd}>/dev/null'
+m_block "CR35 B5 -u {fd}>&1 on main" 'git push -u origin {fd}>&1'
+m_block "CR35 B5 {x}>/dev/null before remote on main" 'git push {x}>/dev/null origin'
+# B6: `head`/`Head` — не `HEAD`: symref на защищённую ветку и push такого refspec.
+w_block "CR35 B6 symbolic-ref head to main" 'git symbolic-ref head refs/heads/main' "local protected ref mutation"
+w_block "CR35 B6 symbolic-ref Head to main" 'git symbolic-ref Head refs/heads/main' "local protected ref mutation"
+w_block "CR35 B6 push head from working branch" 'git push origin head' "$PUSH_DYN"
+w_block "CR35 B6 push Head: from working branch" 'git push origin Head:' "$PUSH_DYN"
 
 # AC2: allow (B3: HEAD/@ — в репозитории на рабочей ветке).
 w_allow "AC2 literal branch" 'git push -u origin feature/x'
