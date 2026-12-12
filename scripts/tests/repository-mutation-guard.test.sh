@@ -1545,7 +1545,7 @@ expect_block "og-pzl fix3 #7" 'export n=$BASH_REMATCH; bash x.sh'
 expect_block "og-pzl fix3 #8" 'export n=${OPTARG}; bash x.sh'
 expect_block "og-pzl fix3 #9" 'export n=$BASH_COMMAND; bash x.sh'
 expect_block "og-pzl fix3 #10" 'export n=$MAPFILE; bash x.sh'
-expect_block "og-pzl fix3 #11" 'export n=$OLDPWD; bash x.sh'
+expect_block "og-pzl fix3 #11" 'export n=1$OLDPWD; bash x.sh'
 expect_block "og-pzl fix3 #12" 'export n=$0; bash x.sh'
 expect_block "og-pzl fix3 #13" 'export n=$!; bash x.sh'
 expect_block "og-pzl fix3 #14" 'export n=$-; bash x.sh'
@@ -1561,6 +1561,14 @@ expect_allow "og-pzl fix3 AC2 #4" 'n=$#; bash x.sh'
 expect_allow "og-pzl fix3 AC2 #5" 'n=$?; bash x.sh'
 expect_allow "og-pzl fix3 AC2 #6" 'rbash -c '\''echo hi'\'''
 expect_allow "og-pzl fix3 AC2 #7" 'bash -c '\''sleep 1'\'''
+# План v0.5.6: `$PWD`/`$OLDPWD` в начале значения доверены (как `$HOME`); после
+# префикса — нет. `export n=$OLDPWD` сменил ожидание block → allow (решение PM).
+expect_allow "og-pzl fix4 AC2 #1" 'export PYTHONPATH=$PWD && bash scripts/x.sh'
+expect_allow "og-pzl fix4 AC2 #2" 'ROOT=$PWD bash scripts/x.sh'
+expect_allow "og-pzl fix4 AC2 #3" 'export PATH="$PWD/node_modules/.bin:$PATH"; bash scripts/x.sh'
+expect_allow "og-pzl fix4 AC2 #4" 'cd sub && OUT=$PWD/out bash build.sh'
+expect_allow "og-pzl fix4 AC2 #5" 'export n=$OLDPWD; bash x.sh'
+expect_block "og-pzl fix4 #1" 'export n=x$PWD; bash x.sh'
 # AC4: путь Codex блокирует сам guard (FAIL-10, rbash).
 if [ "$(codex_rc 'true "$(cat f)"; export n=$_; bash x.sh')" -eq 2 ]; then printf 'PASS og-pzl fix3 AC4 codex FAIL-10\n'; pass=$((pass+1))
 else printf 'FAIL og-pzl fix3 AC4 codex FAIL-10\n' >&2; fail=$((fail+1)); fi

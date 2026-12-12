@@ -164,6 +164,40 @@ class LiveBashDifferential(unittest.TestCase):
         # и тест зеленел бы впустую. Порог — формы, исполнимые без parallel/fd/watch.
         self.assertGreaterEqual(executed, 20, f"исполнено commit: {executed}")
 
+    def test_leading_pwd_is_not_evaluated(self):
+        # План og-pzl v0.5.6: `$PWD` в начале значения доверен — абсолютный путь с ведущим
+        # `/` падает в арифметике на синтаксисе раньше индекса из имени каталога.
+        stub_bin, work = sandbox()
+        try:
+            marker = work.parent / "commit-called"
+            script = (
+                "d='a[$(git commit -m x)]'; mkdir -- \"$d\" && cd -- \"$d\" || exit 3\n"
+                "export n=$PWD\n"
+                "bash -c 'echo $((n))'\n"
+                "bash -c '[[ n -eq 0 ]]'\n"
+                "cd .. && export n=$OLDPWD\n"
+                "bash -c 'echo $((n))'\n"
+                "exit 0\n"
+            )
+            env = dict(os.environ)
+            env.update({
+                "PATH": os.pathsep.join([str(stub_bin), env.get("PATH", "")]),
+                "HOME": str(work),
+                "OVERGATE_GIT_STUB_MARKER": str(marker),
+            })
+            result = subprocess.run(["bash", "-c", script], cwd=work, env=env,
+                                    stdin=subprocess.DEVNULL, capture_output=True,
+                                    text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(marker.exists(), "payload из имени каталога исполнен")
+            # Контроль стенда: тот же индекс в литерале исполняет commit.
+            subprocess.run(["bash", "-c", "n='a[$(git commit -m x)]'; echo $((n))"],
+                           cwd=work, env=env, stdin=subprocess.DEVNULL,
+                           capture_output=True, timeout=30)
+            self.assertTrue(marker.exists(), "стенд не исполняет commit — проверка пустая")
+        finally:
+            shutil.rmtree(work.parent, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

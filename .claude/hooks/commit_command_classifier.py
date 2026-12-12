@@ -1008,8 +1008,7 @@ _UNVERIFIED_VALUE_CHARS = set("$`\\[*?")
 _BASH_ASSIGNED_VARIABLES = frozenset({
     "_", "REPLY", "MAPFILE", "OPTARG", "COPROC", "FUNCNAME", "PIPESTATUS", "DIRSTACK",
     "GROUPS", "LINENO", "SECONDS", "EPOCHREALTIME", "EPOCHSECONDS", "PPID", "UID", "EUID",
-    "PWD", "OLDPWD", "SHLVL", "SHELLOPTS", "COMPREPLY", "HOSTNAME", "HOSTTYPE", "MACHTYPE",
-    "OSTYPE",
+    "SHLVL", "SHELLOPTS", "COMPREPLY", "HOSTNAME", "HOSTTYPE", "MACHTYPE", "OSTYPE",
 })
 _BASH_ASSIGNED_PREFIXES = ("BASH", "COMP_", "READLINE_")
 _NAME_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -1356,6 +1355,11 @@ def _value_verified(value: str, analysis: _IndirectAnalysis) -> bool:
         # FAIL-10 (план v0.5.5): переменные, которые bash и builtins ставят сами
         # (`$_`, REPLY, BASH_REMATCH, …), — источник вне таблицы присваиваний.
         name = match.group(1) or match.group(2)
+        if name in ("PWD", "OLDPWD"):
+            # План v0.5.6: в начале значения — абсолютный путь с ведущим `/`, арифметика
+            # падает на синтаксисе до индекса. После префикса (`1$PWD`) путь делится по
+            # компонентам и индекс в имени каталога вычисляется (проверено живым bash).
+            return "" if not value[: match.start()].strip("\"'") else match.group(0)
         if name is not None and _bash_assigned_variable(name):
             return match.group(0)
         return ""
