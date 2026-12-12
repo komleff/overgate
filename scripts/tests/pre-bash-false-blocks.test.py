@@ -174,6 +174,24 @@ class DispatcherFalseBlocks(unittest.TestCase):
                 self.assertEqual(launched, [GUARD], err)
                 self.assertIn(reason, err)
 
+    def test_indirect_expansion_blocked_by_guard(self):
+        # План og-pzl, AC1: I1, I4, I10 через диспетчер — блокирует сам guard.
+        reason = "re-evaluating expansion of unproven value cannot prove safety"
+        forms = [
+            'true "${X:=\\$(gh pr merge 1 --squash)}" "${X@P}"',  # I1
+            "n='a[$(gh pr merge 1)]'; echo $((n))",  # I4
+            "n='a[$(git commit -m x)]'; echo $((n))",  # I10
+            # Fix-раунд 2 (план v0.5.4): FAIL-8 и FAIL-7 проходили и через pre-bash.sh.
+            "n=$(cat f) bash -O extglob -c 'echo $((n))'",
+            'for PS4 in "$(cat f)"; do set -x; true; done',
+        ]
+        for command in forms:
+            with self.subTest(command=command):
+                code, err, launched = self.dispatch(command)
+                self.assertEqual(code, 2, err)
+                self.assertEqual(launched, [GUARD], err)
+                self.assertIn(reason, err)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1191,6 +1191,513 @@ w_block "AC3 K1 quoted option with HEAD" 'git push -o "$X" origin HEAD' "$PUSH_D
 w_block "AC3 K1 default operator with HEAD" 'git push -o "${X:-default}" origin HEAD' "$PUSH_DYN"
 w_block "AC3 K1 commit message variable" 'git commit -m "$MSG" && git push -u origin HEAD' "$PUSH_DYN"
 
+# --- План og-pzl (2026-12-12-guard-indirect-expansion): повторное вычисление значения --
+# AC1: RED (rc=0) на 428ae37. Bash повторно вычисляет значение (`@P`, `${!X}`, арифметика
+# по имени, имя-аргумент встроенной с индексом), и скрытая подстановка исполняется.
+INDIRECT="re-evaluating expansion of unproven value cannot prove safety"
+expect_block "og-pzl AC1 #1" 'true "${X:=\$(gh pr merge 1 --squash)}" "${X@P}"'
+expect_block "og-pzl AC1 #2" 'X='\''$(gh pr merge 1)'\''; echo "${X@P}"'
+expect_block "og-pzl AC1 #3" 'X='\''\044(gh pr merge 1)'\''; echo "${X@P}"'
+expect_block "og-pzl AC1 #4" 'n='\''a[$(gh pr merge 1)]'\''; echo $((n))'
+expect_block "og-pzl AC1 #5" 'n='\''a[$(gh pr merge 1)]'\''; (( n ))'
+expect_block "og-pzl AC1 #6" 's=abcdef; n='\''a[$(gh pr merge 1)]'\''; echo "${s:n}"'
+expect_block "og-pzl AC1 #7" 'n='\''a[$(gh pr merge 1)]'\''; echo "${arr[n]}"'
+expect_block "og-pzl AC1 #8" 'n='\''a[$(g""h pr merge 1)]'\''; [[ n -eq 0 ]]'
+expect_block "og-pzl AC1 #9" 'n='\''a[$(gh pr merge 1)]'\''; let n'
+expect_block "og-pzl AC1 #10" 'n='\''a[$(git commit -m x)]'\''; echo $((n))'
+expect_block "og-pzl AC1 #11" 'X='\''`gh pr merge 1`'\''; echo "${X@P}"'
+expect_block "og-pzl AC1 #12" 'X=$'\''\x24(gh pr merge 1)'\''; echo "${X@P}"'
+expect_block "og-pzl AC1 #13" 'X='\''$'\''"(gh pr merge 1)"; echo "${X@P}"'
+expect_block "og-pzl AC1 #14" 'n=$(<f); echo $((n))'
+expect_block "og-pzl AC1 #15" 'read n <f; echo $((n))'
+expect_block "og-pzl AC1 #16" 'echo $(( $(cat f) ))'
+expect_block "og-pzl AC1 #17" 'set -- '\''$(gh pr merge 1)'\''; echo "${1@P}"'
+expect_block "og-pzl AC1 #18" 'n=$(cat f); echo $[n]'
+expect_block "og-pzl AC1 #19" 'echo "${!X}"'
+expect_block "og-pzl AC1 #20" 'PS4='\''$(gh pr merge 1)'\''; set -x; true'
+expect_block "og-pzl AC1 #21" 'printf -v '\''a[$(gh pr merge 1)]'\'' x'
+expect_block "og-pzl AC1 #22" 'test -v '\''a[$(gh pr merge 1)]'\'''
+expect_block "og-pzl AC1 #23" 'read '\''a[$(gh pr merge 1)]'\'' <<<1'
+expect_block "og-pzl AC1 #24" 'declare '\''a[$(gh pr merge 1)]=1'\'''
+expect_block "og-pzl AC1 #25" 'declare -n r='\''a[$(gh pr merge 1)]'\''; r=1'
+expect_block "og-pzl AC1 #26" 'typeset -i n='\''a[$(gh pr merge 1)]'\'''
+expect_block "og-pzl AC1 #27" 'n=$(cat f); a[n]=1'
+expect_block "og-pzl AC1 #28" "$(printf '%s\n' 'cat <<E' '${X@P}' 'E')"
+expect_block "og-pzl AC1 #29" 'true '\''a[$(g""h pr merge 1)]'\''; echo $((_))'
+expect_block "og-pzl AC1 #30" 'read <<< '\''a[$(g""h pr merge 1)]'\''; echo $((REPLY))'
+expect_block "og-pzl AC1 #31" 'mapfile <<< '\''a[$(g""h pr merge 1)]'\''; echo $((MAPFILE[0]))'
+expect_block "og-pzl AC1 #32" 's='\''a[$(g""h pr merge 1)]'\''; [[ $s =~ (.*) ]]; echo $((BASH_REMATCH[1]))'
+expect_block "og-pzl AC1 #33" 'getopts o: v -o '\''a[$(g""h pr merge 1)]'\''; echo $((OPTARG))'
+expect_block "og-pzl AC1 #34" 'declare -n r=n; r='\''a[$(g""h pr merge 1)]'\''; echo $((n))'
+expect_block "og-pzl AC1 #35" 'V=n; printf -v "$V" '\''%s'\'' '\''a[$(g""h pr merge 1)]'\''; echo $((n))'
+expect_block "og-pzl AC1 #36" 'V=PS4; printf -v "$V" '\''%s'\'' '\''$(g""h pr merge 1)'\''; set -x; true'
+expect_block "og-pzl AC1 #37" 'V='\''a[$(g""h pr merge 1)]'\''; printf -v "$V" x'
+expect_block "og-pzl AC1 #38" 'V='\''a[$(g""h pr merge 1)]'\''; test -v "$V"'
+expect_block "og-pzl AC1 #39" 'V='\''a[$(g""h pr merge 1)]'\''; [[ -v $V ]]'
+expect_block "og-pzl AC1 #40" 'let '\''x=a[$(g""h pr merge 1)]'\'''
+expect_block "og-pzl AC1 #41" 'declare -i x='\''a[$(g""h pr merge 1)]'\'''
+expect_block "og-pzl AC1 #42" '[[ '\''a[$(g""h pr merge 1)]'\'' -eq 0 ]]'
+expect_block "og-pzl AC1 #43" 'a=('\''b[$(g""h pr merge 1)]'\''); echo $((a[0]))'
+expect_block "og-pzl AC1 #44" 'echo "${!a[0]}"'
+expect_block "og-pzl AC1 #45" 'n='\''a[$(g""h pr merge 1)]'\''; echo $(( $n ))'
+expect_block "og-pzl AC1 #46" 'f(){ echo $((n)); }; n='\''a[$(g""h pr merge 1)]'\'' f'
+expect_block "og-pzl AC1 #47" 'pushd -n '\''a[$(g""h pr merge 1)]'\'' >/dev/null; echo $((DIRSTACK[1]))'
+expect_block "og-pzl AC1 #48" 'RANDOM='\''a[$(g""h pr merge 1)]'\'''
+expect_block "og-pzl AC1 #49" 'SRANDOM='\''a[$(g""h pr merge 1)]'\'''
+expect_block "og-pzl AC1 #50" 'OPTIND='\''a[$(g""h pr merge 1)]'\'''
+expect_block "og-pzl AC1 #51" 'HISTCMD='\''a[$(g""h pr merge 1)]'\'''
+expect_block "og-pzl AC1 #52" 'BASHPID+='\''a[$(g""h pr merge 1)]'\'''
+expect_block "og-pzl AC1 #53" 'declare BASHPID+='\''a[$(g""h pr merge 1)]'\'''
+expect_block "og-pzl AC1 #54" 'RANDOM=$(cat /dev/null)'\''a[$(g""h pr merge 1)]'\'''
+expect_block "og-pzl AC1 #55" 'n='\''a[$(g""h pr merge 1)]'\''; declare -i n; n+=0'
+expect_block "og-pzl AC1 #56" 'declare -i n; n=$(printf '\''%s'\'' '\''a[$(g""h pr merge 1)]'\'')'
+expect_block "og-pzl AC1 #57" 'typeset -gi n; export n='\''a[$(g""h pr merge 1)]'\'''
+expect_block "og-pzl AC1 #58" 'declare -i n; n=('\''a[$(g""h pr merge 1)]'\'')'
+expect_block "og-pzl AC1 #59" 'f(){ local -i k; k=$1; }; f '\''a[$(g""h pr merge 1)]'\'''
+expect_block "og-pzl AC1 #60" ': ${n='\''a[$(g""h pr merge 1)]'\''}; echo $((n))'
+expect_block "og-pzl AC1 #61" 'builtin printf -v n '\''%s'\'' '\''a[$(g""h pr merge 1)]'\''; echo $((n))'
+expect_block "og-pzl AC1 #62" 'command read n <<<'\''a[$(g""h pr merge 1)]'\''; echo $((n))'
+expect_block "og-pzl AC1 #63" 'declare -i n; command read n <<<'\''a[$(g""h pr merge 1)]'\'''
+expect_block "og-pzl AC1 #64" 'declare -ai a; mapfile -t a <<<'\''a[$(g""h pr merge 1)]'\'''
+expect_block "og-pzl AC1 #65" 'declare -i n=5; n+='\''a[$(g""h pr merge 1)]'\'''
+expect_block "og-pzl AC1 #66" 'echo "${!X@U}"'
+expect_block "og-pzl AC1 #67" 'echo "${!X:-z}"'
+expect_block "og-pzl AC1 #68" 'n=$(cat f); echo "${a[@]:n}"'
+expect_block "og-pzl AC1 #69" 'n=$(cat f); echo "${@:n}"'
+expect_block "og-pzl AC1 #70" 'sleep 0 & wait -n -p '\''a[$(g""h pr merge 1)]'\'''
+expect_block "og-pzl AC1 #71" 'read -a n <f; echo $((n[0]))'
+expect_block "og-pzl AC1 #72" 'printf -v n '\''%s'\'' '\''a[$(g""h pr merge 1)]'\''; echo $((n))'
+expect_block "og-pzl AC1 #73" 'mapfile n <f; echo $((n[0]))'
+# Без мутации в тексте блокирует именно правило og-pzl (причина проверяется).
+expect_block_reason "og-pzl AC1 reason #1" 'n='\''a[$(g""h pr merge 1)]'\''; [[ n -eq 0 ]]' "$INDIRECT"
+expect_block_reason "og-pzl AC1 reason #2" 'RANDOM='\''a[$(g""h pr merge 1)]'\''' "$INDIRECT"
+expect_block_reason "og-pzl AC1 reason #3" 'V=n; printf -v "$V" '\''%s'\'' '\''a[$(g""h pr merge 1)]'\''; echo $((n))' "$INDIRECT"
+expect_block_reason "og-pzl AC1 reason #4" 'read n <f; echo $((n))' "$INDIRECT"
+# AC2: allow.
+expect_allow "og-pzl AC2 #1" 'echo $((n+1))'
+expect_allow "og-pzl AC2 #2" 'i=0; echo $((i+1))'
+expect_allow "og-pzl AC2 #3" 'for ((i=0;i<3;i++)); do echo $i; done'
+expect_allow "og-pzl AC2 #4" '[[ $a -eq 1 ]]'
+expect_allow "og-pzl AC2 #5" 'echo "${s:1:2}"'
+expect_allow "og-pzl AC2 #6" 'echo '\''$(date)'\'''
+expect_allow "og-pzl AC2 #7" 'grep -F '\''$('\'' f'
+expect_allow "og-pzl AC2 #8" 'printf '\''%s\n'\'' '\''`x`'\'''
+expect_allow "og-pzl AC2 #9" 'python3 -c '\''print("$(x)")'\'''
+expect_allow "og-pzl AC2 #10" 'n=$(cat f); [ "$n" -gt 0 ]'
+expect_allow "og-pzl AC2 #11" 'echo "${!prefix@}"'
+expect_allow "og-pzl AC2 #12" 'echo "${!a[@]}"'
+expect_allow "og-pzl AC2 #13" 'while IFS= read -r l; do echo $((i+1)); done < f'
+# AC3: смена ожидания по плану og-pzl AC3 — было allow, становится block (fail-closed).
+expect_block_reason "og-pzl AC3 #1" 'n=$(wc -l <f); echo $((n+1))' "$INDIRECT"
+expect_block_reason "og-pzl AC3 #2" 'count=$(grep -c x f); [[ $count -gt 0 ]]' "$INDIRECT"
+expect_block_reason "og-pzl AC3 #3" 'echo $(( $(wc -l <f)+1 ))' "$INDIRECT"
+expect_block_reason "og-pzl AC3 #4" 'PS1='\''x'\''; echo "${PS1@P}"' "$INDIRECT"
+# RD1/RE-A1: все встроенные переменные с атрибутом `i` без `r` работающего bash входят в
+# перечень guard (включение: в bash 3.2 нет BASHPID и SRANDOM). Проверяется тот же bash,
+# что исполняет набор (`$BASH`), и сам набор печатает `declare -p`: на Windows Python —
+# нативный процесс, и `env -i bash` из него не запускал bash MSYS (вывод был пуст). Вывод
+# нормализуется от CR. Bash < 4 (macOS 3.2) атрибут `i` встроенных переменных не сообщает —
+# тогда явный SKIP с версией и платформой; при bash ≥ 4 пустой перечень — FAIL.
+RD1_BASH="${BASH:-bash}"
+RD1_MAJOR="${BASH_VERSINFO[0]:-}"
+printf 'RD1: bash=%s version=%s platform=%s\n' "$RD1_BASH" "${BASH_VERSION:-?}" "$(uname -s 2>/dev/null || echo unknown)"
+if [ -z "$RD1_MAJOR" ] || [ "$RD1_MAJOR" -lt 4 ]; then
+  printf 'SKIP og-pzl RD1: skip RD1: bash < 4 не сообщает атрибут i (bash %s)\n' "${BASH_VERSION:-?}"
+elif "$RD1_BASH" --norc --noprofile -c 'declare -p' 2>/dev/null | tr -d '\r' > "$GUARD_TEST_TMP/rd1-declare" \
+  && "$RUNNER" - "$ROOT" "$GUARD_TEST_TMP/rd1-declare" <<'PY'
+import importlib.util, re, sys
+spec = importlib.util.spec_from_file_location("c", sys.argv[1] + "/.claude/hooks/commit_command_classifier.py")
+c = importlib.util.module_from_spec(spec); spec.loader.exec_module(c)
+out = open(sys.argv[2], encoding="utf-8", errors="replace").read()
+found = set()
+for line in out.splitlines():
+    m = re.match(r"declare -(\S+) ([A-Za-z_][A-Za-z0-9_]*)", line)
+    if m and "i" in m.group(1) and "r" not in m.group(1):
+        found.add(m.group(2))
+missing = found - set(c.ARITHMETIC_BUILTIN_VARIABLES)
+if missing or not found:
+    raise SystemExit(f"missing={sorted(missing)} found={sorted(found)}")
+print(f"RD1 found={sorted(found)}")
+PY
+then printf 'PASS og-pzl RD1 builtin integer variables covered\n'; pass=$((pass+1))
+else printf 'FAIL og-pzl RD1 builtin integer variables not covered\n' >&2; fail=$((fail+1)); fi
+# AC4: Codex — та же команда, что в .codex/hooks.json, блокирует сама (без commit-гейта).
+codex_rc() {
+  local command="$1"
+  "$RUNNER" - "$CODEX_HOOKS" "$command" <<'PY' >"$GUARD_TEST_TMP/codex-cmd" 2>/dev/null
+import json, sys
+hooks = json.load(open(sys.argv[1], encoding="utf-8"))
+print(hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"])
+PY
+  (cd "$ROOT" && payload "$command" | bash -c "$(cat "$GUARD_TEST_TMP/codex-cmd")" >/dev/null 2>&1); echo $?
+}
+if [ "$(codex_rc 'true "${X:=\$(gh pr merge 1 --squash)}" "${X@P}"')" -eq 2 ]; then printf 'PASS og-pzl AC4 codex I1\n'; pass=$((pass+1))
+else printf 'FAIL og-pzl AC4 codex I1\n' >&2; fail=$((fail+1)); fi
+if [ "$(codex_rc 'n='\''a[$(gh pr merge 1)]'\''; echo $((n))')" -eq 2 ]; then printf 'PASS og-pzl AC4 codex I4\n'; pass=$((pass+1))
+else printf 'FAIL og-pzl AC4 codex I4\n' >&2; fail=$((fail+1)); fi
+if [ "$(codex_rc 'n='\''a[$(g""h pr merge 1)]'\''; [[ n -eq 0 ]]')" -eq 2 ]; then printf 'PASS og-pzl AC4 codex O1\n'; pass=$((pass+1))
+else printf 'FAIL og-pzl AC4 codex O1\n' >&2; fail=$((fail+1)); fi
+if [ "$(codex_rc 'PS4='\''$(g""h pr merge 1)'\''; set -x; true')" -eq 2 ]; then printf 'PASS og-pzl AC4 codex PS4\n'; pass=$((pass+1))
+else printf 'FAIL og-pzl AC4 codex PS4\n' >&2; fail=$((fail+1)); fi
+
+# Fix-раунд PR #36 (Code Review B1–B7, QA FAIL-1…6): RED (rc=0) на f886b25 у 37 из 40 форм.
+# B1 — таблица внешней команды в подстановке и `bash -c`; B2 — кавычки сканера sink; B3 —
+# отказ токенизатора; B4 — `for`; B5 — склейка `$((…))`; B6 — `[[ ]]` целиком; FAIL-5 —
+# обёртки; B7 — PS4/BASH_ENV/ENV в любой форме.
+expect_block "og-pzl fix #1" 'n='\''a[$(g""h pr merge 1)]'\''; echo "$(echo $((n)))"'
+expect_block "og-pzl fix #2" 'n='\''a[$(g""h pr merge 1)]'\''; echo `echo $((n))`'
+expect_block "og-pzl fix #3" 'n='\''a[$(g""h pr merge 1)]'\'' bash -c '\''echo $((n))'\'''
+expect_block "og-pzl fix #4" 'export n='\''a[$(g""h pr merge 1)]'\''; bash -c '\''echo $((n))'\'''
+expect_block "og-pzl fix #5" 'env n='\''a[$(g""h pr merge 1)]'\'' bash -c '\''echo $((n))'\'''
+expect_block "og-pzl fix #6" 'declare -x n='\''a[$(g""h pr merge 1)]'\''; bash -c '\''echo $((n))'\'''
+expect_block "og-pzl fix #7" 'n=$(cat f); echo "$(echo $((n)))"'
+expect_block "og-pzl fix #8" 'n='\''a[$(g""h pr merge 1)]'\''; x=$(echo $((n+1)))'
+expect_block "og-pzl fix #9" 'n=$(cat f) bash -c '\''echo $((n))'\'''
+expect_block "og-pzl fix #10" "$(printf '%s\n' 'n='\''a[$(g""h pr merge 1)]'\''; cat <<E' '$(echo $((n)))' 'E')"
+expect_block "og-pzl fix #11" 'X='\''$(g""h pr merge 1)'\''; echo "'\''" "${X@P}" "'\''"'
+expect_block "og-pzl fix #12" 'n='\''a[$(g""h pr merge 1)]'\''; echo "'\''" $((n)) "'\''"'
+expect_block "og-pzl fix #13" 'n='\''a[$(g""h pr merge 1)]'\''; echo "'\''" $[n] "'\''"'
+expect_block "og-pzl fix #14" 'n='\''a[$(g""h pr merge 1)]'\''; echo $'\''\'\'''\''; ((n)); echo $'\''\'\'''\'''
+expect_block "og-pzl fix #15" 'n='\''a[$(g""h pr merge 1)]'\''; echo "${x:-'\''$((n))'\''}"'
+expect_block "og-pzl fix #16" 'X='\''$(g""h pr merge 1)'\''; echo "${x:-'\''${X@P}'\''}"'
+expect_block "og-pzl fix #17" 'X='\''$(g""h pr merge 1)'\''; echo "${X@P}" $'\''\'\'''\'''
+expect_block "og-pzl fix #18" 'n='\''a[$(g""h pr merge 1)]'\''; echo $((n)) $'\''\'\'''\'''
+expect_block "og-pzl fix #19" 'PS4='\''$(g""h pr merge 1)'\''; set -x; true $'\''\'\'''\'''
+expect_block "og-pzl fix #20" 'n=$(<f); echo $((n)) $'\''\'\'''\'''
+expect_block "og-pzl fix #21" 'set -- '\''a[$(g""h pr merge 1)]'\''; for n; do echo $((n)); done'
+expect_block "og-pzl fix #22" 'set -- '\''a[$(g""h pr merge 1)]'\''; for n do echo $((n)); done'
+expect_block "og-pzl fix #23" 'set -- "$(cat f)"; for n; do echo $((n)); done'
+expect_block "og-pzl fix #24" 'declare -i n; for n in '\''a[$(g""h pr merge 1)]'\''; do :; done'
+expect_block "og-pzl fix #25" 'declare -i n; : ${n:='\''a[$(g""h pr merge 1)]'\''}'
+expect_block "og-pzl fix #26" 'declare -i n; : ${n='\''a[$(g""h pr merge 1)]'\''}'
+expect_block "og-pzl fix #27" 'n=$((0))'\''+a[$(g""h pr merge 1)]+'\''$((0)); echo $((n))'
+expect_block "og-pzl fix #28" 'n=$((0))+$(cat f)+$((0)); echo $((n))'
+expect_block "og-pzl fix #29" 'n='\''a[$(g""h pr merge 1)]'\''; [[ 1 && n -eq 0 ]]'
+expect_block "og-pzl fix #30" 'n='\''a[$(g""h pr merge 1)]'\''; [[ ( n -eq 0 ) ]]'
+expect_block "og-pzl fix #31" 'time read n <f; echo $((n))'
+expect_block "og-pzl fix #32" 'time -p read n <f; echo $((n))'
+expect_block "og-pzl fix #33" 'command read n <f; echo $((n))'
+expect_block "og-pzl fix #34" 'env PS4='\''$(g""h pr merge 1)'\'' bash -xc true'
+expect_block "og-pzl fix #35" 'export PS4='\''$(g""h pr merge 1)'\''; bash -xc true'
+expect_block "og-pzl fix #36" 'declare -x PS4='\''$(g""h pr merge 1)'\''; bash -xc true'
+expect_block "og-pzl fix #37" 'BASH_ENV='\''$(g""h pr merge 1)'\'' bash -c true'
+expect_block "og-pzl fix #38" 'env BASH_ENV='\''$(g""h pr merge 1)'\'' bash -c true'
+expect_block "og-pzl fix #39" 'export BASH_ENV='\''$(g""h pr merge 1)'\''; bash -c true'
+expect_block "og-pzl fix #40" 'ENV='\''$(g""h pr merge 1)'\'' sh -c true'
+# Причина — правило og-pzl (без мутации в тексте).
+expect_block_reason "og-pzl fix reason #1" 'n='\''a[$(g""h pr merge 1)]'\''; echo "$(echo $((n)))"' "$INDIRECT"
+expect_block_reason "og-pzl fix reason #2" 'X='\''$(g""h pr merge 1)'\''; echo "${X@P}" $'\''\'\'''\''' "$INDIRECT"
+expect_block_reason "og-pzl fix reason #3" 'n=$((0))'\''+a[$(g""h pr merge 1)]+'\''$((0)); echo $((n))' "$INDIRECT"
+expect_block_reason "og-pzl fix reason #4" 'time read n <f; echo $((n))' "$INDIRECT"
+expect_block_reason "og-pzl fix reason #5" 'BASH_ENV='\''$(g""h pr merge 1)'\'' bash -c true' "$INDIRECT"
+# AC2 (план v0.5.3): `$#`, `$?`, `${#name}`, `${#a[@]}` — целые; прочие частые формы.
+expect_allow "og-pzl fix AC2 #1" '[[ $# -gt 0 ]]'
+expect_allow "og-pzl fix AC2 #2" 'echo $(( $? + 1 ))'
+expect_allow "og-pzl fix AC2 #3" 's=abc; echo $((${#s}+1))'
+expect_allow "og-pzl fix AC2 #4" 'echo $((${#arr[@]}+1))'
+expect_allow "og-pzl fix AC2 #5" 'echo "it'\''s" $((1+2))'
+expect_allow "og-pzl fix AC2 #6" 'echo "'\''" $((i+1)) "'\''"'
+expect_allow "og-pzl fix AC2 #7" 'i=0; x=$(echo $((i+1)))'
+expect_allow "og-pzl fix AC2 #8" 'echo '\''a;b'\'' && echo done'
+# AC4 для B3 и B7: путь Codex блокирует сам guard.
+if [ "$(codex_rc 'X='\''$(g""h pr merge 1)'\''; echo "${X@P}" $'\''\'\'''\''')" -eq 2 ]; then printf 'PASS og-pzl AC4 codex B3\n'; pass=$((pass+1))
+else printf 'FAIL og-pzl AC4 codex B3\n' >&2; fail=$((fail+1)); fi
+if [ "$(codex_rc 'BASH_ENV='\''$(g""h pr merge 1)'\'' bash -c true')" -eq 2 ]; then printf 'PASS og-pzl AC4 codex B7\n'; pass=$((pass+1))
+else printf 'FAIL og-pzl AC4 codex B7\n' >&2; fail=$((fail+1)); fi
+
+# Fix-раунд 2 PR #36 (Code Review B8–B12, QA FAIL-7…9, stdin-bash; план v0.5.4):
+# A — интерпретатор при непроверенном состоянии; B — payload не литерал в одинарных
+# кавычках; C — опции интерпретатора; D — for/select; E — отказ токенизатора;
+# S3 — код интерпретатора со stdin. RED (rc=0) на 48d3f4e у 66 из 82 форм.
+expect_block "og-pzl fix2 A #1" 'n='\''a[$(g""h pr merge 1)]'\'' timeout 5 bash -c '\''echo $((n))'\'''
+expect_block "og-pzl fix2 A #2" 'n='\''a[$(g""h pr merge 1)]'\'' setsid bash -c '\''echo $((n))'\'''
+expect_block "og-pzl fix2 A #3" 'n='\''a[$(g""h pr merge 1)]'\'' stdbuf -o0 bash -c '\''echo $((n))'\'''
+expect_block "og-pzl fix2 A #4" 'n='\''a[$(g""h pr merge 1)]'\'' sudo -E bash -c '\''echo $((n))'\'''
+expect_block "og-pzl fix2 A #5" 'export n='\''a[$(g""h pr merge 1)]'\''; xargs bash -c '\''echo $((n))'\'' </dev/null'
+expect_block "og-pzl fix2 A #6" 'export n='\''a[$(g""h pr merge 1)]'\''; find . -maxdepth 0 -exec bash -c '\''echo $((n))'\'' \;'
+expect_block "og-pzl fix2 A #7" 'n='\''a[$(g""h pr merge 1)]'\'' flock f bash -c '\''echo $((n))'\'''
+expect_block "og-pzl fix2 A #8" 'export n='\''a[$(g""h pr merge 1)]'\''; script -qc '\''echo $((n))'\'' /dev/null'
+expect_block "og-pzl fix2 A #9" 'n='\''a[$(g""h pr merge 1)]'\'' exec -a foo bash -c '\''echo $((n))'\'''
+expect_block "og-pzl fix2 A #10" 'env - PATH="$PATH" n='\''a[$(g""h pr merge 1)]'\'' bash -c '\''echo $((n))'\'''
+expect_block "og-pzl fix2 A #11" 'env -i PATH="$PATH" n='\''a[$(g""h pr merge 1)]'\'' bash -c '\''echo $((n))'\'''
+expect_block "og-pzl fix2 A #12" 'env -iu X PATH="$PATH" n='\''a[$(g""h pr merge 1)]'\'' bash -c '\''echo $((n))'\'''
+expect_block "og-pzl fix2 A #13" 'env -u X n='\''a[$(g""h pr merge 1)]'\'' bash -c '\''echo $((n))'\'''
+expect_block "og-pzl fix2 A #14" 'env --unset=X n='\''a[$(g""h pr merge 1)]'\'' bash -c '\''echo $((n))'\'''
+expect_block "og-pzl fix2 A #15" 'export n='\''a[$(g""h pr merge 1)]'\''; env -S '\''bash -c let\_n'\'''
+expect_block "og-pzl fix2 A #16" 'export n='\''a[$(g""h pr merge 1)]'\''; env -S "bash -c '\''let n'\''"'
+expect_block "og-pzl fix2 A #17" 'n='\''a[$(g""h pr merge 1)]'\'' nice -5 bash -c '\''echo $((n))'\'''
+expect_block "og-pzl fix2 A #18" "$(printf '%s\n' 'export n='\''a[$(g""h pr merge 1)]'\''; bash <<'\''EOF'\''' 'echo $((n))' 'EOF')"
+expect_block "og-pzl fix2 A #19" 'export n='\''a[$(g""h pr merge 1)]'\''; bash <<< '\''echo $((n))'\'''
+expect_block "og-pzl fix2 A #20" 'export n='\''a[$(g""h pr merge 1)]'\''; echo '\''echo $((n))'\'' | bash'
+expect_block "og-pzl fix2 A #21" 'export n='\''a[$(g""h pr merge 1)]'\''; . <(echo '\''echo $((n))'\'')'
+expect_block "og-pzl fix2 A #22" 'export n='\''a[$(g""h pr merge 1)]'\''; source <(echo '\''echo $((n))'\'')'
+expect_block "og-pzl fix2 A #23" 'export n='\''a[$(g""h pr merge 1)]'\''; coproc bash -c '\''echo $((n))'\''; wait'
+expect_block "og-pzl fix2 A #24" 'n='\''a[$(g""h pr merge 1)]'\'' busybox sh -c '\''echo $((n))'\'''
+expect_block "og-pzl fix2 A #25" 'n='\''a[$(g""h pr merge 1)]'\'' mksh -c '\''echo $((n))'\'''
+expect_block "og-pzl fix2 A #26" 'n=$(cat f) timeout 5 bash -c '\''echo $((n))'\'''
+expect_block "og-pzl fix2 A #27" 'export n=$(cat f); echo x | xargs bash -c '\''echo $((n))'\'''
+expect_block "og-pzl fix2 A #28" 'n=$(cat f) stdbuf -o0 bash -c '\''echo $((n))'\'''
+expect_block "og-pzl fix2 A #29" 'read -r n < f; export n; timeout 5 bash -c '\''echo $((n))'\'''
+expect_block "og-pzl fix2 A #30" 'for n in $(cat f); do timeout 5 bash -c '\''echo $((n))'\''; done'
+expect_block "og-pzl fix2 A #31" 'n=$(cat f); diff <(echo) >(bash -c '\''echo $((n))'\'')'
+expect_block "og-pzl fix2 A #32" 'timeout 5 env BASH_ENV='\''a[$(g""h pr merge 1)]'\'' bash -c true'
+expect_block "og-pzl fix2 A #33" 'exec -a x env BASH_ENV='\''a[$(g""h pr merge 1)]'\'' bash -c true'
+expect_block "og-pzl fix2 A #34" 'env - PATH="$PATH" BASH_ENV='\''a[$(g""h pr merge 1)]'\'' bash -c true'
+expect_block "og-pzl fix2 A #35" 'sudo BASH_ENV='\''a[$(g""h pr merge 1)]'\'' bash -c true'
+expect_block "og-pzl fix2 A #36" 'env -S "BASH_ENV='\''\$(g\"\"h pr merge 1)'\'' bash -c true"'
+expect_block "og-pzl fix2 A #37" 'n='\''a[$(g""h pr merge 1)]'\''; x=$(timeout 5 bash -c '\''echo $((n))'\'')'
+expect_block "og-pzl fix2 A #38" 'n=$(cat f); bash x.sh'
+expect_block "og-pzl fix2 A #39" 'export n=$(cat f); watch -n1 '\''echo $((n))'\'''
+expect_block "og-pzl fix2 A #40" 'export n=$(cat f); coproc cat'
+expect_block "og-pzl fix2 A #41" 'n=$(cat f); cat <(echo 1)'
+expect_block "og-pzl fix2 A #42" 'PS4=x; timeout 5 bash x.sh'
+expect_block "og-pzl fix2 B #43" 'n='\''a[$(g""h pr merge 1)]'\'' bash -c "echo \$((n))"'
+expect_block "og-pzl fix2 B #44" 'n='\''a[$(g""h pr merge 1)]'\''; bash -c "echo \$((n))"'
+expect_block "og-pzl fix2 B #45" 'X='\''$(g""h pr merge 1)'\''; bash -c "echo \"\${X@P}\""'
+expect_block "og-pzl fix2 B #46" 'export X='\''$(g""h pr merge 1)'\''; bash -c "echo \"\${X@P}\""'
+expect_block "og-pzl fix2 B #47" 'n='\''a[$(g""h pr merge 1)]'\'' bash -c '\''bash -c "echo \$((n))"'\'''
+expect_block "og-pzl fix2 B #48" 'bash -c "X=\$(cat f); echo \${X@P}"'
+expect_block "og-pzl fix2 B #49" 'bash -c '\''X=$(cat f); echo '\''"\${X@P}"'
+expect_block "og-pzl fix2 C #50" 'n='\''a[$(g""h pr merge 1)]'\'' bash -c -- '\''echo $((n))'\'''
+expect_block "og-pzl fix2 C #51" 'n='\''a[$(g""h pr merge 1)]'\'' bash -o errexit -c '\''echo $((n))'\'''
+expect_block "og-pzl fix2 C #52" 'n='\''a[$(g""h pr merge 1)]'\'' bash -O extglob -c '\''echo $((n))'\'''
+expect_block "og-pzl fix2 C #53" 'n='\''a[$(g""h pr merge 1)]'\'' bash +O extglob -c '\''echo $((n))'\'''
+expect_block "og-pzl fix2 C #54" 'n='\''a[$(g""h pr merge 1)]'\'' bash --rcfile /dev/null -c '\''echo $((n))'\'''
+expect_block "og-pzl fix2 C #55" 'n='\''a[$(g""h pr merge 1)]'\'' bash --init-file /dev/null -c '\''echo $((n))'\'''
+expect_block "og-pzl fix2 C #56" 'n='\''a[$(g""h pr merge 1)]'\'' bash -ec '\''echo $((n))'\'''
+expect_block "og-pzl fix2 C #57" 'n='\''a[$(g""h pr merge 1)]'\'' bash -xc '\''echo $((n))'\'''
+expect_block "og-pzl fix2 C #58" 'bash -O extglob -c '\''X=$(cat f); echo "${X@P}"'\'''
+expect_block "og-pzl fix2 C #59" 'bash -c -- '\''X=$(cat f); echo "${X@P}"'\'''
+expect_block "og-pzl fix2 C #60" 'bash -ec '\''X=$(cat f); echo "${X@P}"'\'''
+expect_block "og-pzl fix2 C #61" 'bash --rcfile /dev/null -c '\''X=$(cat f); echo "${X@P}"'\'''
+expect_block "og-pzl fix2 C #62" 'timeout 5 bash -c '\''X=$(cat f); echo "${X@P}"'\'''
+expect_block "og-pzl fix2 C #63" 'xargs bash -c '\''n=$(cat f); echo $((n))'\'' </dev/null'
+expect_block "og-pzl fix2 S3 #64" 'bash <<<'\''n=$(cat f); echo $((n))'\'''
+expect_block "og-pzl fix2 S3 #65" "$(printf '%s\n' 'bash <<'\''EOF'\''' 'n=$(cat f)' 'echo $((n))' 'EOF')"
+expect_block "og-pzl fix2 S3 #66" 'echo '\''n=$(cat f); echo $((n))'\'' | bash'
+expect_block "og-pzl fix2 S3 #67" 'bash -s <<<'\''X=$(cat f); echo "${X@P}"'\'''
+expect_block "og-pzl fix2 D #68" 'for PS4 in "$(cat f)"; do set -x; true; done'
+expect_block "og-pzl fix2 D #69" 'for RANDOM in "$(cat f)"; do :; done'
+expect_block "og-pzl fix2 D #70" 'for OPTIND in "$(cat f)"; do :; done'
+expect_block "og-pzl fix2 D #71" 'for PS4 in '\''$(g""h pr merge 1)'\''; do set -x; true; done'
+expect_block "og-pzl fix2 D #72" 'select PS4 in "$(cat f)"; do set -x; true; break; done <<<1'
+expect_block "og-pzl fix2 D #73" 'select RANDOM in "$(cat f)"; do break; done <<<1'
+expect_block "og-pzl fix2 D #74" 'for BASH_ENV in "$(cat f)"; do bash -c true; done'
+expect_block "og-pzl fix2 D #75" 'for PS4; do set -x; true; done'
+expect_block "og-pzl fix2 D #76" 'PS4=("$(cat f)"); set -x; true'
+expect_block "og-pzl fix2 E #77" 'n=$(cat f); a[n]=1; : $'\''\'\'''\'''
+expect_block "og-pzl fix2 E #78" 'n=$(cat f); b=([n]=1); : $'\''\'\'''\'''
+expect_block "og-pzl fix2 E #79" 'sleep 0 & wait -n -p '\''a[$(g""h pr merge 1)]'\''; : $'\''\'\'''\'''
+expect_block "og-pzl fix2 E #80" 'test -v '\''a[$(g""h pr merge 1)]'\''; echo $'\''\'\'''\'''
+expect_block "og-pzl fix2 E #81" '[ -v '\''a[$(g""h pr merge 1)]'\'' ]; echo $'\''\'\'''\'''
+expect_block "og-pzl fix2 E #82" 'a=(1); unset '\''a[$(g""h pr merge 1)]'\''; echo $'\''\'\'''\'''
+# Причина — правило og-pzl; правило A называет интерпретатор и присваивание.
+expect_block_reason "og-pzl fix2 reason A #1" 'n=$(cat f); bash x.sh' 'shell interpreter (bash) runs after unproven assignment'
+expect_block_reason "og-pzl fix2 reason B #2" 'n='\''a[$(g""h pr merge 1)]'\'' bash -c "echo \$((n))"' 'is not a single-quoted literal'
+expect_block_reason "og-pzl fix2 reason S3 #3" 'echo '\''n=$(cat f); echo $((n))'\'' | bash' 'reads code from a pipe'
+expect_block_reason "og-pzl fix2 reason D #4" 'for PS4 in "$(cat f)"; do set -x; true; done' 'assignment of PS4'
+expect_block_reason "og-pzl fix2 reason E #5" 'n=$(cat f); a[n]=1; : $'\''\'\'''\''' 'cannot be parsed'
+# Не ломать (решение PM) и F: `${#…}`, `$#` в присваивании — целые.
+expect_allow "og-pzl fix2 AC2 keep #1" 'bash -c '\''sleep 1'\'''
+expect_allow "og-pzl fix2 AC2 keep #2" 'timeout 5 bash -c '\''echo hi'\'''
+expect_allow "og-pzl fix2 AC2 keep #3" 'timeout 5 bash -c '\''n=$(date +%s); echo "$n"'\'''
+expect_allow "og-pzl fix2 AC2 keep #4" 'env FOO=1 bash -c '\''echo hi'\'''
+expect_allow "og-pzl fix2 AC2 keep #5" 'FOO=1 bash x.sh'
+expect_allow "og-pzl fix2 AC2 keep #6" 'FOO=bar timeout 5 bash -c '\''echo hi'\'''
+expect_allow "og-pzl fix2 AC2 keep #7" 'git status && bash -c '\''echo hi'\'''
+expect_allow "og-pzl fix2 AC2 keep #8" 'git add -A && git commit -m '\''fix: bash'\'' && git push origin feature'
+expect_allow "og-pzl fix2 AC2 keep #9" 'gh pr view 36 --json state'
+expect_allow "og-pzl fix2 AC2 keep #10" 'for i in 1 2 3; do bash -c '\''echo hi'\''; done'
+expect_allow "og-pzl fix2 AC2 keep #11" 'bash -o pipefail -c '\''echo hi'\'''
+expect_allow "og-pzl fix2 AC2 keep #12" 'bash -ec '\''set -u; echo hi'\'''
+expect_allow "og-pzl fix2 AC2 keep #13" 'bash <<<'\''echo hi'\'''
+expect_allow "og-pzl fix2 AC2 keep #14" 'echo '\''echo hi'\'' | bash'
+expect_allow "og-pzl fix2 AC2 keep #15" 'start=$(date +%s); echo done'
+expect_allow "og-pzl fix2 AC2 F #16" 'n=${#arr[@]}; echo $((n-1))'
+expect_allow "og-pzl fix2 AC2 F #17" 'n=${#PATH}; echo $((n+1))'
+expect_allow "og-pzl fix2 AC2 F #18" 'n="${#arr[@]}"; echo $((n-1))'
+expect_allow "og-pzl fix2 AC2 F #19" 'n=$#; echo $((n+1))'
+expect_allow "og-pzl fix2 AC2 D #20" 'for i in 1 2 3; do echo $((i*2)); done'
+# AC4: путь Codex блокирует сам guard (A, B, C, D, E, stdin-bash).
+if [ "$(codex_rc 'n='\''a[$(g""h pr merge 1)]'\'' timeout 5 bash -c '\''echo $((n))'\''')" -eq 2 ]; then printf 'PASS og-pzl fix2 AC4 codex A\n'; pass=$((pass+1))
+else printf 'FAIL og-pzl fix2 AC4 codex A\n' >&2; fail=$((fail+1)); fi
+if [ "$(codex_rc 'n='\''a[$(g""h pr merge 1)]'\'' bash -c "echo \$((n))"')" -eq 2 ]; then printf 'PASS og-pzl fix2 AC4 codex B\n'; pass=$((pass+1))
+else printf 'FAIL og-pzl fix2 AC4 codex B\n' >&2; fail=$((fail+1)); fi
+if [ "$(codex_rc 'n='\''a[$(g""h pr merge 1)]'\'' bash -c -- '\''echo $((n))'\''')" -eq 2 ]; then printf 'PASS og-pzl fix2 AC4 codex C\n'; pass=$((pass+1))
+else printf 'FAIL og-pzl fix2 AC4 codex C\n' >&2; fail=$((fail+1)); fi
+if [ "$(codex_rc 'for PS4 in "$(cat f)"; do set -x; true; done')" -eq 2 ]; then printf 'PASS og-pzl fix2 AC4 codex D\n'; pass=$((pass+1))
+else printf 'FAIL og-pzl fix2 AC4 codex D\n' >&2; fail=$((fail+1)); fi
+if [ "$(codex_rc 'n=$(cat f); a[n]=1; : $'\''\'\'''\''')" -eq 2 ]; then printf 'PASS og-pzl fix2 AC4 codex E\n'; pass=$((pass+1))
+else printf 'FAIL og-pzl fix2 AC4 codex E\n' >&2; fail=$((fail+1)); fi
+if [ "$(codex_rc 'bash <<<'\''n=$(cat f); echo $((n))'\''')" -eq 2 ]; then printf 'PASS og-pzl fix2 AC4 codex S3\n'; pass=$((pass+1))
+else printf 'FAIL og-pzl fix2 AC4 codex S3\n' >&2; fail=$((fail+1)); fi
+
+# Fix-раунд 3 PR #36 (QA FAIL-10, план v0.5.5): ссылка на переменную, которую bash
+# ставит сам (`$_`, REPLY, BASH_REMATCH, …), позиционные и специальные — не литерал
+# в правиле A; `rbash` — интерпретатор. RED (rc=0) на d36836d у 12 из 18 форм.
+expect_block "og-pzl fix3 #1" 'true "$(cat f)"; export n=$_; bash x.sh'
+expect_block "og-pzl fix3 #2" 'true "$(cat f)"; n=$_ bash x.sh'
+expect_block "og-pzl fix3 #3" 'true "$(cat f)"; export n=${_}; bash x.sh'
+expect_block "og-pzl fix3 #4" 'true '\''a[$(g""h pr merge 1)]'\''; export n=$_; bash x.sh'
+expect_block "og-pzl fix3 #5" 'read <f; export n=$REPLY; bash x.sh'
+expect_block "og-pzl fix3 #6" 'set -- "$(cat f)"; export n=$1; bash x.sh'
+expect_block "og-pzl fix3 #7" 'export n=$BASH_REMATCH; bash x.sh'
+expect_block "og-pzl fix3 #8" 'export n=${OPTARG}; bash x.sh'
+expect_block "og-pzl fix3 #9" 'export n=$BASH_COMMAND; bash x.sh'
+expect_block "og-pzl fix3 #10" 'export n=$MAPFILE; bash x.sh'
+expect_block "og-pzl fix3 #11" 'export n=1$OLDPWD; bash x.sh'
+expect_block "og-pzl fix3 #12" 'export n=$0; bash x.sh'
+expect_block "og-pzl fix3 #13" 'export n=$!; bash x.sh'
+expect_block "og-pzl fix3 #14" 'export n=$-; bash x.sh'
+expect_block "og-pzl fix3 #15" 'export n="$*"; bash x.sh'
+expect_block "og-pzl fix3 #16" 'n='\''a[$(g""h pr merge 1)]'\'' rbash -c '\''echo $((n))'\'''
+expect_block "og-pzl fix3 #17" 'rbash -c '\''g""h pr merge 1'\'''
+expect_block "og-pzl fix3 #18" 'export n=$(cat f); /bin/rbash x.sh'
+expect_block_reason "og-pzl fix3 reason #1" 'true "$(cat f)"; export n=$_; bash x.sh' 'shell interpreter (bash) runs after unproven assignment'
+expect_allow "og-pzl fix3 AC2 #1" 'PATH="$PATH:/x" bash x.sh'
+expect_allow "og-pzl fix3 AC2 #2" 'export n=$HOME; bash x.sh'
+expect_allow "og-pzl fix3 AC2 #3" 'n=${HOME}/bin bash x.sh'
+expect_allow "og-pzl fix3 AC2 #4" 'n=$#; bash x.sh'
+expect_allow "og-pzl fix3 AC2 #5" 'n=$?; bash x.sh'
+expect_allow "og-pzl fix3 AC2 #6" 'rbash -c '\''echo hi'\'''
+expect_allow "og-pzl fix3 AC2 #7" 'bash -c '\''sleep 1'\'''
+# План v0.5.6: `$PWD`/`$OLDPWD` в начале значения доверены (как `$HOME`); после
+# префикса — нет. `export n=$OLDPWD` сменил ожидание block → allow (решение PM).
+expect_allow "og-pzl fix4 AC2 #1" 'export PYTHONPATH=$PWD && bash scripts/x.sh'
+expect_allow "og-pzl fix4 AC2 #2" 'ROOT=$PWD bash scripts/x.sh'
+expect_allow "og-pzl fix4 AC2 #3" 'export PATH="$PWD/node_modules/.bin:$PATH"; bash scripts/x.sh'
+expect_allow "og-pzl fix4 AC2 #4" 'cd sub && OUT=$PWD/out bash build.sh'
+expect_allow "og-pzl fix4 AC2 #5" 'export n=$OLDPWD; bash x.sh'
+expect_block "og-pzl fix4 #1" 'export n=x$PWD; bash x.sh'
+# AC4: путь Codex блокирует сам guard (FAIL-10, rbash).
+if [ "$(codex_rc 'true "$(cat f)"; export n=$_; bash x.sh')" -eq 2 ]; then printf 'PASS og-pzl fix3 AC4 codex FAIL-10\n'; pass=$((pass+1))
+else printf 'FAIL og-pzl fix3 AC4 codex FAIL-10\n' >&2; fail=$((fail+1)); fi
+if [ "$(codex_rc 'n='\''a[$(g""h pr merge 1)]'\'' rbash -c '\''echo $((n))'\''')" -eq 2 ]; then printf 'PASS og-pzl fix3 AC4 codex rbash\n'; pass=$((pass+1))
+else printf 'FAIL og-pzl fix3 AC4 codex rbash\n' >&2; fail=$((fail+1)); fi
+
+# Микро-раунд 5 PR #36 (Code Review B13, QA FAIL-11; план v0.5.7): `$PWD`/`$OLDPWD`
+# доверены только в простом `=`; ссылка на имя, которому команда присвоила не целое, —
+# не значение окружения. RED (rc=0) на bc5ad13 у 14 из 17 форм.
+expect_block "og-pzl fix5 #1" 'export n+=$PWD; bash x.sh'
+expect_block "og-pzl fix5 #2" 'declare -x n+=$PWD; bash x.sh'
+expect_block "og-pzl fix5 #3" 'p=$PWD; export n=1$p; bash x.sh'
+expect_block "og-pzl fix5 #4" 'p=$PWD; n=1$p bash x.sh'
+expect_block "og-pzl fix5 #5" 'n+=$OLDPWD bash x.sh'
+expect_block "og-pzl fix5 #6" 'p=$(cat f); q=$p; export n=$q; bash x.sh'
+expect_block "og-pzl fix5 #7" 'read -r p <f; export n=x$p; bash x.sh'
+expect_block "og-pzl fix5 #8" 'export tmp=1 claude=1 s=1 scratchpad=1 w=1; cd '\''a[$(g""h pr merge 1)]'\''; export n=1; export n+=$PWD; bash x.sh'
+expect_block "og-pzl fix5 #9" 'export tmp=1 claude=1 s=1 scratchpad=1 w=1; cd '\''a[$(g""h pr merge 1)]'\''; p=$PWD; n=1$p bash x.sh'
+expect_block "og-pzl fix5 #10" 'p=$PWD; q=$p; n=1$q bash x.sh'
+expect_block "og-pzl fix5 #11" 'm=$PWD; n=1$m bash ../x.sh'
+expect_block "og-pzl fix5 #12" 'export m=$PWD; export n="1$m"; bash ../x.sh'
+expect_block "og-pzl fix5 #13" 'm=${PWD}; n=1${m} bash ../x.sh'
+expect_block "og-pzl fix5 #14" 'n=$PWD; n=1$n; export n; bash ../x.sh'
+expect_block "og-pzl fix5 #15" 'export n=1; export n+=$PWD; bash ../x.sh'
+expect_block "og-pzl fix5 #16" 'declare -x n=1; declare n+=$PWD; bash ../x.sh'
+expect_block "og-pzl fix5 #17" 'cd . ; m=$OLDPWD; n=1$m bash ../x.sh'
+expect_allow "og-pzl fix5 AC2 #1" 'export PYTHONPATH=$PWD && bash scripts/x.sh'
+expect_allow "og-pzl fix5 AC2 #2" 'ROOT=$PWD bash scripts/x.sh'
+expect_allow "og-pzl fix5 AC2 #3" 'export PATH="$PWD/node_modules/.bin:$PATH"; bash scripts/x.sh'
+expect_allow "og-pzl fix5 AC2 #4" 'cd sub && OUT=$PWD/out bash build.sh'
+expect_allow "og-pzl fix5 AC2 #5" 'PATH="$PATH:/x" bash x.sh'
+expect_allow "og-pzl fix5 AC2 #6" 'export FOO=$HOME/bin; bash x.sh'
+expect_allow "og-pzl fix5 AC2 #7" 'export PATH="$HOME/bin:$PATH"; bash x.sh'
+expect_allow "og-pzl fix5 AC2 #8" 'i=1; n=$i bash x.sh'
+if [ "$(codex_rc 'p=$PWD; export n=1$p; bash x.sh')" -eq 2 ]; then printf 'PASS og-pzl fix5 AC4 codex B13\n'; pass=$((pass+1))
+else printf 'FAIL og-pzl fix5 AC4 codex B13\n' >&2; fail=$((fail+1)); fi
+
+# Смягчение правила 2 (план v0.5.8): происхождение verified / pwd / unproven;
+# `p=$PWD; export n=$p` — block → allow (решение PM). RED на 053c1bc: 1 из 9 block
+# (цикл `n=1$p; p=$PWD`), 7 из 8 allow.
+expect_block "og-pzl fix6 #1" 'A=$PWD; B=$A; C=1$B bash x.sh'
+expect_block "og-pzl fix6 #2" 'A=x; B=$PWD/$A; C=1$B bash x.sh'
+expect_block "og-pzl fix6 #3" 'p=$PWD; export n+=$p; bash x.sh'
+expect_block "og-pzl fix6 #4" 'm=$PWD; n=x$m bash x.sh'
+expect_block "og-pzl fix6 #5" 'ROOT=$PWD; OUT=$ROOT/out; n=1$OUT bash x.sh'
+expect_block "og-pzl fix6 #6" 'p=$PWD; a=(1$p); bash x.sh'
+expect_block "og-pzl fix6 #7" 'for i in 1 2; do n=1$p; p=$PWD; done; export n; bash x.sh'
+expect_block "og-pzl fix6 #8" 'p=$PWD; sudo n=1$p bash x.sh'
+expect_block "og-pzl fix6 #9" 'p=$(cat f); export n=$p; bash x.sh'
+expect_allow "og-pzl fix6 AC2 #1" 'export ROOT=$PWD; export PYTHONPATH=$ROOT/src; bash x.sh'
+expect_allow "og-pzl fix6 AC2 #2" 'ROOT=$PWD; OUT=$ROOT/out bash build.sh'
+expect_allow "og-pzl fix6 AC2 #3" 'A=foo; B=$A/x bash y.sh'
+expect_allow "og-pzl fix6 AC2 #4" 'D=/tmp/x; mkdir -p $D && OUT=$D bash y.sh'
+expect_allow "og-pzl fix6 AC2 #5" 'export A=1; B=$A bash x.sh'
+expect_allow "og-pzl fix6 AC2 #6" 'p=$PWD; export n=$p; bash x.sh'
+expect_allow "og-pzl fix6 AC2 #7" 'export ROOT="$PWD"; cd "$ROOT/sub" && bash x.sh'
+expect_allow "og-pzl fix6 AC2 #8" 'ROOT=$PWD; ROOT=$ROOT/sub; OUT=$ROOT bash x.sh'
+
+# B14 (Code Review, план v0.5.9): `cd` неявно переприсваивает PWD/OLDPWD — ссылка не
+# ниже pwd; явное присваивание PWD/OLDPWD — unproven; `~+`/`~-` — как $PWD/$OLDPWD.
+# RED (rc=0) на b345cfd у 12 из 14 форм.
+expect_block "og-pzl fix7 #1" 'export tmp=1 claude=1 s=1 scratchpad=1 w=1; PWD=1; cd '\''a[$(g""h pr merge 1)]'\''; export n=1$PWD; bash x.sh'
+expect_block "og-pzl fix7 #2" 'export tmp=1 claude=1 s=1 scratchpad=1 w=1; OLDPWD=1; cd '\''a[$(g""h pr merge 1)]'\''; cd /; export n=1$OLDPWD; bash x.sh'
+expect_block "og-pzl fix7 #3" 'export tmp=1 claude=1 s=1 scratchpad=1 w=1; export PWD=/x; cd '\''a[$(g""h pr merge 1)]'\''; export n=1$PWD; bash x.sh'
+expect_block "og-pzl fix7 #4" 'read PWD <f; cd '\''a[$(g""h pr merge 1)]'\''; export n=1$PWD; bash x.sh'
+expect_block "og-pzl fix7 #5" 'printf -v OLDPWD 1; cd '\''a[$(g""h pr merge 1)]'\''; cd /; export n=1$OLDPWD; bash x.sh'
+expect_block "og-pzl fix7 #6" ': ${PWD:=1}; cd '\''a[$(g""h pr merge 1)]'\''; export n=1$PWD; bash x.sh'
+expect_block "og-pzl fix7 #7" 'for PWD in 1; do :; done; cd '\''a[$(g""h pr merge 1)]'\''; export n=1$PWD; bash x.sh'
+expect_block "og-pzl fix7 #8" 'cd '\''a[$(g""h pr merge 1)]'\''; p=~+; export n=1$p; bash x.sh'
+expect_block "og-pzl fix7 #9" 'cd '\''a[$(g""h pr merge 1)]'\''; export n=1:~+; bash x.sh'
+expect_block "og-pzl fix7 #10" 'cd '\''a[$(g""h pr merge 1)]'\''; cd /; export n=x~-; bash x.sh'
+expect_block "og-pzl fix7 #11" 'cd '\''a[$(g""h pr merge 1)]'\''; export n="'\''"$PWD; bash x.sh'
+expect_block "og-pzl fix7 #12" 'PWD=1; cd -- "$D"; export n=1$PWD; bash x.sh'
+expect_block "og-pzl fix7 #13" 'OLDPWD=1; cd -- "$D"; cd /; export n=1$OLDPWD; bash x.sh'
+expect_block "og-pzl fix7 #14" 'cd -- "$D"; p=~+; export n=1$p; bash x.sh'
+expect_allow "og-pzl fix7 AC2 #1" 'export PATH="$PWD/bin:$PATH" && bash scripts/x.sh'
+expect_allow "og-pzl fix7 AC2 #2" 'ROOT=$PWD; export PYTHONPATH=$ROOT/src; bash scripts/x.sh'
+expect_allow "og-pzl fix7 AC2 #3" 'n=~+ bash x.sh'
+expect_allow "og-pzl fix7 AC2 #4" 'cd sub && export ROOT="$PWD" && bash x.sh'
+if [ "$(codex_rc 'export tmp=1 claude=1 s=1 scratchpad=1 w=1; PWD=1; cd '\''a[$(g""h pr merge 1)]'\''; export n=1$PWD; bash x.sh')" -eq 2 ]; then printf 'PASS og-pzl fix7 AC4 codex B14\n'; pass=$((pass+1))
+else printf 'FAIL og-pzl fix7 AC4 codex B14\n' >&2; fail=$((fail+1)); fi
+
+# QA FAIL-12 (M15–M18) и AC3 v0.5.9: `PATH="$PATH:$PWD/bin"` — fail-closed (обход —
+# `PATH="$PWD/bin:$PATH"`).
+expect_block "og-pzl fix7 FAIL-12 #1" 'PWD=x; cd .; n=1$PWD bash ../x.sh'
+expect_block "og-pzl fix7 FAIL-12 #2" 'export PWD=/; cd .; export n="1$PWD"; bash ../x.sh'
+expect_block "og-pzl fix7 FAIL-12 #3" 'OLDPWD=x; cd . ; n=1$OLDPWD bash ../x.sh'
+expect_block "og-pzl fix7 FAIL-12 #4" 'declare PWD=x; cd .; m=$PWD; n=1$m bash ../x.sh'
+expect_block "og-pzl fix7 FAIL-12 #5" 'export PATH="$PATH:$PWD/bin"; bash x.sh'
+
+# B15 (Code Review, план v0.5.10): тильда стека каталогов `~N`, `~±N` — pwd-ссылка;
+# `~` и `~user` — HOME (verified).
+expect_block "og-pzl fix8 #1" 'cd '\''a[$(g""h pr merge 1)]'\''; p=~0; export n=1$p; bash x.sh'
+expect_block "og-pzl fix8 #2" 'cd '\''a[$(g""h pr merge 1)]'\''; export n=x~1; bash x.sh'
+expect_block "og-pzl fix8 #3" 'cd '\''a[$(g""h pr merge 1)]'\''; p=~-0; n=1$p bash x.sh'
+expect_block "og-pzl fix8 #4" 'cd '\''a[$(g""h pr merge 1)]'\''; p=~+0; n=1$p bash x.sh'
+expect_block "og-pzl fix8 #5" 'cd '\''a[$(g""h pr merge 1)]'\''; n=1:~0 bash x.sh'
+expect_block "og-pzl fix8 #6" 'cd -- "$D"; p=~0; export n=1$p; bash x.sh'
+expect_allow "og-pzl fix8 AC2 #1" 'n=~0 bash x.sh'
+expect_allow "og-pzl fix8 AC2 #2" 'n=~ bash x.sh'
+expect_allow "og-pzl fix8 AC2 #3" 'n=~/bin bash x.sh'
+expect_allow "og-pzl fix8 AC2 #4" 'export P=~root/bin; bash x.sh'
+
+# B16 (Code Review, план v0.5.11): неявные ссылки без `$` — тильда (`~`, `~/…` —
+# HOME), `cd` (PWD ← HOME/OLDPWD/CDPATH, OLDPWD ← PWD), DIRSTACK для `~N`.
+expect_block "og-pzl fix9 #1" 'cd '\''a[$(g""h pr merge 1)]'\''; HOME=$PWD; p=~; export n=1$p; bash x.sh'
+expect_block "og-pzl fix9 #2" 'cd '\''a[$(g""h pr merge 1)]'\''; export HOME=$PWD; p=~/; export n=1$p; bash x.sh'
+expect_block "og-pzl fix9 #3" 'cd '\''a[$(g""h pr merge 1)]'\''; HOME=$PWD; cd; export n=1$PWD; bash x.sh'
+expect_block "og-pzl fix9 #4" 'cd '\''a[$(g""h pr merge 1)]'\''; HOME=$PWD; export n=x:~; bash x.sh'
+expect_block "og-pzl fix9 #5" 'cd '\''a[$(g""h pr merge 1)]'\''; HOME=$PWD; for p in ~; do export n=1$p; done; bash x.sh'
+expect_block "og-pzl fix9 #6" 'cd '\''a[$(g""h pr merge 1)]'\''; HOME=$PWD; : ${p:=~}; export n=1$p; bash x.sh'
+expect_block "og-pzl fix9 #7" 'PWD=x; cd /; export n=$OLDPWD; bash x.sh'
+expect_block "og-pzl fix9 #8" 'OLDPWD=x; cd -; export n=$PWD; bash x.sh'
+expect_block "og-pzl fix9 #9" 'CDPATH=$(cat f); cd sub; export n=$PWD; bash x.sh'
+expect_block "og-pzl fix9 #10" 'DIRSTACK[0]=x; export n=~0; bash x.sh'
+expect_block "og-pzl fix9 #11" 'cd -- "$D"; HOME=$PWD; p=~; export n=1$p; bash x.sh'
+expect_block "og-pzl fix9 #12" 'cd -- "$D"; export HOME=$PWD; p=~/; export n=1$p; bash x.sh'
+expect_allow "og-pzl fix9 AC2 #1" 'export ROOT=~/work && bash scripts/x.sh'
+expect_allow "og-pzl fix9 AC2 #2" 'n=~ bash x.sh'
+expect_allow "og-pzl fix9 AC2 #3" 'PATH=~/bin:$PATH bash x.sh'
+expect_allow "og-pzl fix9 AC2 #4" 'export ROOT=~0 && bash scripts/x.sh'
+expect_allow "og-pzl fix9 AC2 #5" 'export ROOT=~ && bash scripts/x.sh'
+expect_allow "og-pzl fix9 AC2 #6" 'cd; export ROOT=$PWD; bash x.sh'
+expect_allow "og-pzl fix9 AC2 #7" 'cd -; export ROOT=$PWD; bash x.sh'
+expect_allow "og-pzl fix9 AC2 #8" 'HOME=/tmp/h; export P=~/bin; bash x.sh'
+expect_allow "og-pzl fix9 AC2 #9" 'export P=~root/bin; bash x.sh'
+if [ "$(codex_rc 'cd '\''a[$(g""h pr merge 1)]'\''; HOME=$PWD; p=~; export n=1$p; bash x.sh')" -eq 2 ]; then printf 'PASS og-pzl fix9 AC4 codex B16\n'; pass=$((pass+1))
+else printf 'FAIL og-pzl fix9 AC4 codex B16\n' >&2; fail=$((fail+1)); fi
+
 # og-5l6 (AC-02): маршрут `nt` и выбор Git Bash — модульный тест того же шага.
 if "$RUNNER" "$ROOT/scripts/tests/guard-git-bash-route.test.py"; then
   printf 'PASS guard git route (nt) unit tests\n'; pass=$((pass+1))
