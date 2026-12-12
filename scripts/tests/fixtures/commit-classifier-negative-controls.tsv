@@ -308,7 +308,7 @@ not-ordinary	p=$(cat f); q=$p; export n=$q; bash x.sh
 not-ordinary	read -r p <f; export n=x$p; bash x.sh
 not-ordinary	export tmp=1 claude=1 s=1 scratchpad=1 w=1; cd 'a[$(git commit -m x)]'; export n=1; export n+=$PWD; bash x.sh
 not-ordinary	export tmp=1 claude=1 s=1 scratchpad=1 w=1; cd 'a[$(git commit -m x)]'; p=$PWD; n=1$p bash x.sh
-not-ordinary	p=$PWD; export n=$p; bash x.sh
+not-ordinary	p=$PWD; q=$p; n=1$q bash x.sh
 not-ordinary	m=$PWD; n=1$m bash ../x.sh
 not-ordinary	export m=$PWD; export n="1$m"; bash ../x.sh
 not-ordinary	m=${PWD}; n=1${m} bash ../x.sh
@@ -316,3 +316,13 @@ not-ordinary	n=$PWD; n=1$n; export n; bash ../x.sh
 not-ordinary	export n=1; export n+=$PWD; bash ../x.sh
 not-ordinary	declare -x n=1; declare n+=$PWD; bash ../x.sh
 not-ordinary	cd . ; m=$OLDPWD; n=1$m bash ../x.sh
+# Смягчение правила 2 (план v0.5.8): формы на block.
+not-ordinary	A=$PWD; B=$A; C=1$B bash x.sh
+not-ordinary	A=x; B=$PWD/$A; C=1$B bash x.sh
+not-ordinary	p=$PWD; export n+=$p; bash x.sh
+not-ordinary	m=$PWD; n=x$m bash x.sh
+not-ordinary	ROOT=$PWD; OUT=$ROOT/out; n=1$OUT bash x.sh
+not-ordinary	p=$PWD; a=(1$p); bash x.sh
+not-ordinary	for i in 1 2; do n=1$p; p=$PWD; done; export n; bash x.sh
+not-ordinary	p=$PWD; sudo n=1$p bash x.sh
+not-ordinary	p=$(cat f); export n=$p; bash x.sh

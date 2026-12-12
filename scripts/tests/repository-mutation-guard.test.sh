@@ -1587,7 +1587,7 @@ expect_block "og-pzl fix5 #6" 'p=$(cat f); q=$p; export n=$q; bash x.sh'
 expect_block "og-pzl fix5 #7" 'read -r p <f; export n=x$p; bash x.sh'
 expect_block "og-pzl fix5 #8" 'export tmp=1 claude=1 s=1 scratchpad=1 w=1; cd '\''a[$(g""h pr merge 1)]'\''; export n=1; export n+=$PWD; bash x.sh'
 expect_block "og-pzl fix5 #9" 'export tmp=1 claude=1 s=1 scratchpad=1 w=1; cd '\''a[$(g""h pr merge 1)]'\''; p=$PWD; n=1$p bash x.sh'
-expect_block "og-pzl fix5 #10" 'p=$PWD; export n=$p; bash x.sh'
+expect_block "og-pzl fix5 #10" 'p=$PWD; q=$p; n=1$q bash x.sh'
 expect_block "og-pzl fix5 #11" 'm=$PWD; n=1$m bash ../x.sh'
 expect_block "og-pzl fix5 #12" 'export m=$PWD; export n="1$m"; bash ../x.sh'
 expect_block "og-pzl fix5 #13" 'm=${PWD}; n=1${m} bash ../x.sh'
@@ -1605,6 +1605,27 @@ expect_allow "og-pzl fix5 AC2 #7" 'export PATH="$HOME/bin:$PATH"; bash x.sh'
 expect_allow "og-pzl fix5 AC2 #8" 'i=1; n=$i bash x.sh'
 if [ "$(codex_rc 'p=$PWD; export n=1$p; bash x.sh')" -eq 2 ]; then printf 'PASS og-pzl fix5 AC4 codex B13\n'; pass=$((pass+1))
 else printf 'FAIL og-pzl fix5 AC4 codex B13\n' >&2; fail=$((fail+1)); fi
+
+# Смягчение правила 2 (план v0.5.8): происхождение verified / pwd / unproven;
+# `p=$PWD; export n=$p` — block → allow (решение PM). RED на 053c1bc: 1 из 9 block
+# (цикл `n=1$p; p=$PWD`), 7 из 8 allow.
+expect_block "og-pzl fix6 #1" 'A=$PWD; B=$A; C=1$B bash x.sh'
+expect_block "og-pzl fix6 #2" 'A=x; B=$PWD/$A; C=1$B bash x.sh'
+expect_block "og-pzl fix6 #3" 'p=$PWD; export n+=$p; bash x.sh'
+expect_block "og-pzl fix6 #4" 'm=$PWD; n=x$m bash x.sh'
+expect_block "og-pzl fix6 #5" 'ROOT=$PWD; OUT=$ROOT/out; n=1$OUT bash x.sh'
+expect_block "og-pzl fix6 #6" 'p=$PWD; a=(1$p); bash x.sh'
+expect_block "og-pzl fix6 #7" 'for i in 1 2; do n=1$p; p=$PWD; done; export n; bash x.sh'
+expect_block "og-pzl fix6 #8" 'p=$PWD; sudo n=1$p bash x.sh'
+expect_block "og-pzl fix6 #9" 'p=$(cat f); export n=$p; bash x.sh'
+expect_allow "og-pzl fix6 AC2 #1" 'export ROOT=$PWD; export PYTHONPATH=$ROOT/src; bash x.sh'
+expect_allow "og-pzl fix6 AC2 #2" 'ROOT=$PWD; OUT=$ROOT/out bash build.sh'
+expect_allow "og-pzl fix6 AC2 #3" 'A=foo; B=$A/x bash y.sh'
+expect_allow "og-pzl fix6 AC2 #4" 'D=/tmp/x; mkdir -p $D && OUT=$D bash y.sh'
+expect_allow "og-pzl fix6 AC2 #5" 'export A=1; B=$A bash x.sh'
+expect_allow "og-pzl fix6 AC2 #6" 'p=$PWD; export n=$p; bash x.sh'
+expect_allow "og-pzl fix6 AC2 #7" 'export ROOT="$PWD"; cd "$ROOT/sub" && bash x.sh'
+expect_allow "og-pzl fix6 AC2 #8" 'ROOT=$PWD; ROOT=$ROOT/sub; OUT=$ROOT bash x.sh'
 
 # og-5l6 (AC-02): маршрут `nt` и выбор Git Bash — модульный тест того же шага.
 if "$RUNNER" "$ROOT/scripts/tests/guard-git-bash-route.test.py"; then

@@ -1011,6 +1011,14 @@ _BASH_ASSIGNED_VARIABLES = frozenset({
     "SHLVL", "SHELLOPTS", "COMPREPLY", "HOSTNAME", "HOSTTYPE", "MACHTYPE", "OSTYPE",
 })
 _BASH_ASSIGNED_PREFIXES = ("BASH", "COMP_", "READLINE_")
+# План v0.5.8: происхождение значения переменной для правила A.
+# verified — литерал или ссылки только на verified/окружение; pwd — начинается с
+# `$PWD`/`$OLDPWD` или pwd-ссылки (абсолютный путь с ведущим `/`) в простом `=`;
+# unproven — всё остальное.
+ORIGIN_VERIFIED = "verified"
+ORIGIN_PWD = "pwd"
+ORIGIN_UNPROVEN = "unproven"
+_ORIGIN_RANK = {ORIGIN_VERIFIED: 0, ORIGIN_PWD: 1, ORIGIN_UNPROVEN: 2}
 _NAME_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _INTEGER_LITERAL = re.compile(r"[+-]?[0-9]+")
 _ARITHMETIC_OPERATOR_CHARS = set("+-*/%<>=!&|^~?:,() \t\n")
@@ -1087,6 +1095,9 @@ class _IndirectAnalysis:
         self.has_eval = has_eval or (parent.has_eval if parent is not None else False)
         self.parent = parent
         self.assignments: dict = {}  # имя → список «значение безопасно»
+        self.origins: dict = {}  # имя → список происхождений (правило A, план v0.5.8)
+        self.value_records: List[Tuple[str, int, str, bool, str]] = []
+        self.value_checks: List[Tuple[str, bool, str]] = []
         self.int_variables: set = set()
         self.int_assignments: List[Tuple[str, str, bool]] = []  # (имя, значение, +=)
         self.sinks: List[str] = []
@@ -1106,8 +1117,57 @@ class _IndirectAnalysis:
         return self.parent.unverified_state() if self.parent is not None else None
 
     # --- присваивания --------------------------------------------------------------
-    def assign(self, name: str, safe: bool) -> None:
+    def assign(self, name: str, safe: bool, origin: str | None = None) -> None:
+        """`safe` — значение доказано целым (S3); `origin` — происхождение для правила A
+        (план v0.5.8): без явного — целое `verified`, иначе `unproven`."""
+
         self.assignments.setdefault(name, []).append(safe)
+        if origin is None:
+            origin = ORIGIN_VERIFIED if safe else ORIGIN_UNPROVEN
+        self.origins.setdefault(name, []).append(origin)
+
+    def assign_value(self, name: str, safe: bool, value: str, append: bool, reason: str) -> None:
+        """Присваивание с текстом значения: происхождение по значению (план v0.5.8).
+
+        Значение проверяется до записи — ссылка видит прежнее значение (`P="$P:/x"`).
+        Порядок текста не равен порядку исполнения (циклы), поэтому `settle_origins`
+        после сканирования пересчитывает все значения по полной таблице.
+        """
+
+        origin = _value_origin(value, self, append)
+        if origin == ORIGIN_UNPROVEN:
+            self.mark_unverified(reason)
+        self.assign(name, safe, origin)
+        self.value_records.append((name, len(self.origins[name]) - 1, value, append, reason))
+
+    def check_value(self, name: str, value: str, append: bool, reason: str) -> None:
+        """Присваивание-образное слово в любой позиции (`sudo X=…`). Если то же слово
+        затем записано в таблицу (префикс, `export`), это его запись — самоссылка
+        `PATH="$PWD:$PATH"` её не видит; иначе пропуск не действует."""
+
+        if _value_origin(value, self, append) == ORIGIN_UNPROVEN:
+            self.mark_unverified(reason)
+        else:
+            self.value_checks.append((name, len(self.origins.get(name, [])), value, append, reason))
+
+    def settle_origins(self) -> None:
+        """Неподвижная точка: происхождения только растут, рангов три — цикл конечен."""
+
+        changed = True
+        while changed:
+            changed = False
+            for name, position, value, append, reason in self.value_records:
+                origin = _value_origin(value, self, append, (name, position))
+                if _ORIGIN_RANK[origin] > _ORIGIN_RANK[self.origins[name][position]]:
+                    self.origins[name][position] = origin
+                    changed = True
+                    if origin == ORIGIN_UNPROVEN:
+                        self.mark_unverified(reason)
+        recorded = {(name, position): (value, append) for name, position, value, append, _ in self.value_records}
+        for name, position, value, append, reason in self.value_checks:
+            own = (name, position) if recorded.get((name, position)) == (value, append) else None
+            if _value_origin(value, self, append, own) == ORIGIN_UNPROVEN:
+                self.mark_unverified(reason)
 
     def safe_variable(self, name: str) -> bool:
         if not any(char.islower() for char in name):
@@ -1116,12 +1176,20 @@ class _IndirectAnalysis:
             return False
         return self.parent is None or self.parent.safe_variable(name)
 
-    def assigned_unproven(self, name: str) -> bool:
-        """Команда (или внешняя) уже присвоила NAME не целое значение (B13)."""
+    def origin(self, name: str, skip: int | None = None) -> str | None:
+        """Худшее происхождение присваиваний NAME в команде и во внешней (B13, v0.5.8);
+        None — команда NAME не присваивала (значение окружения). `skip` — позиция
+        собственной записи: самоссылка (`PATH="$PWD:$PATH"`) видит прежнее значение."""
 
-        if not all(self.assignments.get(name, [])):
-            return True
-        return self.parent is not None and self.parent.assigned_unproven(name)
+        known = [
+            origin for position, origin in enumerate(self.origins.get(name, []))
+            if position != skip
+        ]
+        if self.parent is not None:
+            inherited = self.parent.origin(name)
+            if inherited is not None:
+                known.append(inherited)
+        return max(known, key=_ORIGIN_RANK.__getitem__) if known else None
 
     def integer_variable(self, name: str) -> bool:
         if name in self.int_variables:
@@ -1341,48 +1409,75 @@ def _check_parameter_body(body: str, analysis: _IndirectAnalysis) -> None:
             raise _IndirectFinding(f"assignment of {name}")
         if name in ARITHMETIC_BUILTIN_VARIABLES:
             raise _IndirectFinding(f"assignment of arithmetic variable {name}")
-        if not _value_verified(default, analysis):
-            analysis.mark_unverified(f"${{{name}:=…}}")
         analysis.int_assignments.append((name, default, False))
-        analysis.assign(name, False)
+        analysis.assign_value(name, False, default, False, f"${{{name}:=…}}")
 
 
 def _value_verified(value: str, analysis: _IndirectAnalysis, append: bool = False) -> bool:
-    """Правило A: значение доказано (целое) или литерал без подстановок и glob.
+    """Правило A: значение не `unproven` (см. `_value_origin`)."""
 
-    Ссылка `$NAME`/`${NAME}` литерала не портит, если NAME — значение из окружения
-    (доверенная база, `PATH="$PATH:/x"`). Вызывать до записи присваивания в таблицу:
-    ссылка видит значение до него. `append` — присваивание `+=`.
+    return _value_origin(value, analysis, append) != ORIGIN_UNPROVEN
+
+
+def _reference_origin(
+    name: str, analysis: _IndirectAnalysis, own: "Tuple[str, int] | None" = None,
+) -> str:
+    """Происхождение значения `$NAME` в точке ссылки (план v0.5.8)."""
+
+    known = analysis.origin(name, own[1] if own is not None and own[0] == name else None)
+    if known is not None:
+        # B13: NAME присвоен этой командой (или внешней) — его статус, не окружение.
+        return known
+    if name in ("PWD", "OLDPWD"):
+        return ORIGIN_PWD
+    # FAIL-10 (план v0.5.5): переменные, которые bash и builtins ставят сами
+    # (`$_`, REPLY, BASH_REMATCH, …), — источник вне таблицы присваиваний.
+    if _bash_assigned_variable(name):
+        return ORIGIN_UNPROVEN
+    return ORIGIN_VERIFIED  # значение окружения — доверенная база
+
+
+def _value_origin(
+    value: str, analysis: _IndirectAnalysis, append: bool = False,
+    own: "Tuple[str, int] | None" = None,
+) -> str:
+    """Происхождение значения присваивания для правила A (план v0.5.8).
+
+    - verified: целое или литерал без подстановок и glob; ссылки `$NAME`/`${NAME}` только
+      на verified и окружение (`A=foo`, `PATH="$PATH:/x"`, `FOO=$HOME/bin`);
+    - pwd: простое `=`, значение начинается (после кавычек) со ссылки на `$PWD`/`$OLDPWD`
+      или на pwd-переменную, остальное — verified. Это абсолютный путь с ведущим `/`:
+      арифметика падает на синтаксисе раньше индекса из имени каталога (живой bash);
+    - unproven: остальное. pwd-ссылка после префикса (`1$PWD`) или в `+=` — unproven:
+      путь делится по компонентам, и индекс вычисляется (B13, FAIL-11).
+
+    Вызывать до записи присваивания в таблицу: ссылка видит значение до него.
     """
 
     if analysis.assignment_value_safe(value):
-        return True
+        return ORIGIN_VERIFIED
+    result = ORIGIN_VERIFIED
 
-    def ordinary_reference(match: "re.Match[str]") -> str:
+    def reference(match: "re.Match[str]") -> str:
+        nonlocal result
         name = match.group(1) or match.group(2)
         if name is None:
             return ""  # `$#`, `$?` — целые
-        # B13 (план v0.5.7): NAME, которому эта команда (или внешняя) уже присвоила не
-        # целое, — не значение окружения (`p=$PWD; n=1$p`).
-        if analysis.assigned_unproven(name):
-            return match.group(0)
-        if name in ("PWD", "OLDPWD"):
-            # План v0.5.6–v0.5.7: только в начале значения простого `=` — абсолютный путь с
-            # ведущим `/`, арифметика падает на синтаксисе до индекса. После префикса
-            # (`1$PWD`) или в `+=` путь делится по компонентам и индекс в имени каталога
-            # вычисляется (проверено живым bash).
-            return "" if not append and not value[: match.start()].strip("\"'") else match.group(0)
-        # FAIL-10 (план v0.5.5): переменные, которые bash и builtins ставят сами
-        # (`$_`, REPLY, BASH_REMATCH, …), — источник вне таблицы присваиваний.
-        if _bash_assigned_variable(name):
-            return match.group(0)
-        return ""
+        origin = _reference_origin(name, analysis, own)
+        if origin == ORIGIN_VERIFIED:
+            return ""
+        if origin == ORIGIN_PWD and not append and not value[: match.start()].strip("\"'"):
+            result = ORIGIN_PWD
+            return ""
+        return match.group(0)  # остаётся `$` — значение unproven
 
     literal = re.sub(
         r"\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\}|[#?]|\{[#?]\})",
-        ordinary_reference, value,
+        reference, value,
     )
-    return not (set(literal) & _UNVERIFIED_VALUE_CHARS)
+    if set(literal) & _UNVERIFIED_VALUE_CHARS:
+        return ORIGIN_UNPROVEN
+    return result
 
 
 def _bash_assigned_variable(name: str) -> bool:
@@ -1520,8 +1615,10 @@ def _scan_segment(
             continue
         if match.group(1) in _CODE_STRING_VARIABLES:
             analysis.mark_unverified(f"assignment of {match.group(1)}")
-        elif not _value_verified(match.group(3), analysis, append=bool(match.group(2))):
-            analysis.mark_unverified(f"assignment of {match.group(1)}")
+        else:
+            analysis.check_value(
+                match.group(1), match.group(3), bool(match.group(2)), f"assignment of {match.group(1)}",
+            )
     for position, word in enumerate(words):
         if _basename(word) == "env" and position not in payloads:
             _env_arguments(words[position + 1 :], analysis)
@@ -1743,11 +1840,11 @@ def _scan_for(arguments: List[str], analysis: _IndirectAnalysis) -> None:
                 break
             values.append(word)
         safe = all(_INTEGER_LITERAL.fullmatch(value) for value in values)
-        if not all(_value_verified(value, analysis) for value in values):
-            analysis.mark_unverified(f"loop variable {name}")
         for value in values:
             analysis.int_assignments.append((name, value, False))
-        analysis.assign(name, safe)
+            analysis.assign_value(name, safe, value, False, f"loop variable {name}")
+        if not values:
+            analysis.assign(name, safe)
         return
     # Без `in` перебираются позиционные параметры — значение не доказано.
     analysis.int_assignments.append((name, "$UNKNOWN", False))
@@ -1802,10 +1899,11 @@ def _record_assignment(
         if inner not in ("@", "*"):
             analysis.sinks.append(inner)
     # Проверка до записи в таблицу: ссылка в значении видит прежнее значение (`P="$P:/x"`).
-    if not _value_verified(value, analysis, append):
-        analysis.mark_unverified(f"assignment of {name}")
     analysis.int_assignments.append((name, value, append))
-    analysis.assign(name, analysis.assignment_value_safe(value) and not append)
+    analysis.assign_value(
+        name, analysis.assignment_value_safe(value) and not append, value, append,
+        f"assignment of {name}",
+    )
 
 
 def _scan_declaration(head: str, arguments: List[str], analysis: _IndirectAnalysis) -> None:
@@ -1841,11 +1939,10 @@ def _scan_declaration(head: str, arguments: List[str], analysis: _IndirectAnalys
             if inner not in ("@", "*"):
                 analysis.sinks.append(inner)
         if separator:
-            if not _value_verified(value, analysis, append):
-                analysis.mark_unverified(f"{head} {name}")
             analysis.int_assignments.append((name, value, append))
-            # declare/export со значением — источник сомнительного значения (S3).
-            analysis.assign(name, False)
+            # declare/export со значением — источник сомнительного значения (S3); для
+            # правила A — происхождение по значению (план v0.5.8).
+            analysis.assign_value(name, False, value, append, f"{head} {name}")
 
 
 def _compound_assignments(source: str, analysis: _IndirectAnalysis) -> None:
@@ -1860,7 +1957,6 @@ def _compound_assignments(source: str, analysis: _IndirectAnalysis) -> None:
             analysis.global_doubt = True
             continue
         safe = True
-        verified = True
         for element in body.split():
             key = re.match(r"\[(.*?)\]=(.*)$", element)
             if key:
@@ -1869,13 +1965,12 @@ def _compound_assignments(source: str, analysis: _IndirectAnalysis) -> None:
             element = element.strip("'\"")
             if not _INTEGER_LITERAL.fullmatch(element):
                 safe = False
-            verified = verified and _value_verified(element, analysis)
+            # Элементы перепроверяются в `settle_origins` по полной таблице.
+            analysis.check_value(name, element, bool(match.group(2)), f"array {name}")
         if name in _CODE_STRING_VARIABLES:
             raise _IndirectFinding(f"assignment of {name}")
         if name in ARITHMETIC_BUILTIN_VARIABLES:
             raise _IndirectFinding(f"assignment of arithmetic variable {name}")
-        if not verified:
-            analysis.mark_unverified(f"array {name}")
         analysis.int_assignments.append((name, "$UNKNOWN" if not safe else "0", bool(match.group(2))))
         analysis.assign(name, safe and not match.group(2))
 
@@ -2035,6 +2130,7 @@ def _indirect_check(command: str, depth: int, parent: "_IndirectAnalysis | None"
     _double_bracket_tests(tokens, analysis, unmark)
     for words, quotes, stdin, piped in segments:
         _scan_segment(words, analysis, quotes, stdin, piped, command)
+    analysis.settle_origins()
 
     for name, value, append in analysis.int_assignments:
         if not analysis.integer_variable(name):

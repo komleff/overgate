@@ -144,7 +144,7 @@ class LiveBashDifferential(unittest.TestCase):
     def test_executed_commit_is_never_ordinary(self):
         executed = 0
         cases = controls()
-        self.assertEqual(len(cases), 298, "список контролей AC4 и og-pzl неполон")
+        self.assertEqual(len(cases), 307, "список контролей AC4 и og-pzl неполон")
         version = bash_version()
         for _, command in cases:
             with self.subTest(command=command):
@@ -204,15 +204,19 @@ class LiveBashDifferential(unittest.TestCase):
         # делится по компонентам; при ненулевых переменных-компонентах индекс из имени
         # каталога исполняется. Вердикт классификатора — не ordinary.
         stub_bin, work = sandbox()
+        # Логический путь без случайных компонентов: случайное имя временного каталога
+        # может начинаться с цифры, и арифметика упадёт раньше индекса — проба пустая.
+        link = Path("/tmp") / f"ogpzl_b13_{os.getpid()}"
         try:
             marker = work.parent / "commit-called"
             write(work / "y.sh", "echo $((n))\n")
             # Каталог с payload создаётся здесь, а не в тексте команды: классификатор
             # не должен видеть `git commit` в литерале, вердикт — только от og-pzl.
             (work / "a[$(git commit -m x)]").mkdir()
-            names = sorted(set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", str(work))))
+            link.symlink_to(work, target_is_directory=True)
+            names = sorted(set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", str(link))))
             setup = ("export " + " ".join(f"{name}=1" for name in names) + "; "
-                     "cd -- \"$D\"; ")
+                     f"cd -- {link}/\"$D\"; ")
             forms = [
                 "export n=1; export n+=$PWD; bash ../y.sh",
                 "n=1; declare -x n+=$PWD; bash ../y.sh",
@@ -239,7 +243,10 @@ class LiveBashDifferential(unittest.TestCase):
                     self.assertIn(verdict, ("ambiguous", "commit"), f"{verdict!r}: {command}")
                     print(f"{'EXEC' if ran else 'skip'} {verdict:9} {form}", file=sys.stderr)
             print(f"B13: исполнено commit {executed} из {len(forms)}", file=sys.stderr)
+            # Защита от вырождения: обход реален, иначе проверка вердикта пустая.
+            self.assertEqual(executed, len(forms), "B13: стенд не исполнил payload")
         finally:
+            link.unlink(missing_ok=True)
             shutil.rmtree(work.parent, ignore_errors=True)
 
 
