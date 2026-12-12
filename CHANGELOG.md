@@ -33,6 +33,9 @@
   `--rcfile X`, `--`, `-ec`; код интерпретатора со stdin (here-string, here-doc, конвейер)
   проверяется как `-c`; `for`/`select` с `PS4`/`RANDOM`/`OPTIND` — отказ; при отказе
   токенизатора — отказ по `$`, обратной кавычке, `[` и ключевым словам; `n=${#arr[@]}` — allow.
+  Fix-раунд 3 (план v0.5.5): `export n=$_`, `$REPLY`, `$BASH_REMATCH`, `$1` и прочие
+  переменные, которые ставит сам bash, в правиле A — непроверенное значение; `rbash` —
+  интерпретатор.
 - Закрыт fail-open защиты репозитория (og-2te): подстановка разрезала argv `gh`/`git`,
   и merge PR, удаление `main` и push в `main` проходили все хуки
   (`gh api …/heads/main $(echo) -X DELETE`, `gh api -q $(echo .) --method=DELETE "…/$B"`,

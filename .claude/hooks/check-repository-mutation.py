@@ -79,7 +79,7 @@ _FORCE_FLAGS = {
     "--force-if-includes",
 }
 _EXEC_WRAPPERS = {"env", "command", "exec", "nohup", "sudo", "time"}
-_SHELLS = {"bash", "sh", "dash", "zsh"}
+_SHELLS = {"bash", "rbash", "sh", "dash", "zsh"}
 _GH_BUILTINS = {
     "alias", "api", "attestation", "auth", "browse", "cache", "codespace",
     "completion", "config", "extension", "gist", "gpg-key", "help", "issue",

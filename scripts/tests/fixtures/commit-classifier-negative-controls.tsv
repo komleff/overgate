@@ -279,3 +279,22 @@ not-ordinary	sleep 0 & wait -n -p 'a[$(git commit -m x)]'; : $'\''
 not-ordinary	test -v 'a[$(git commit -m x)]'; echo $'\''
 not-ordinary	[ -v 'a[$(git commit -m x)]' ]; echo $'\''
 not-ordinary	a=(1); unset 'a[$(git commit -m x)]'; echo $'\''
+# Fix-раунд 3 PR #36 (FAIL-10, rbash; план v0.5.5): commit-варианты.
+not-ordinary	true "$(cat f)"; export n=$_; bash x.sh
+not-ordinary	true "$(cat f)"; n=$_ bash x.sh
+not-ordinary	true "$(cat f)"; export n=${_}; bash x.sh
+not-ordinary	true 'a[$(git commit -m x)]'; export n=$_; bash x.sh
+not-ordinary	read <f; export n=$REPLY; bash x.sh
+not-ordinary	set -- "$(cat f)"; export n=$1; bash x.sh
+not-ordinary	export n=$BASH_REMATCH; bash x.sh
+not-ordinary	export n=${OPTARG}; bash x.sh
+not-ordinary	export n=$BASH_COMMAND; bash x.sh
+not-ordinary	export n=$MAPFILE; bash x.sh
+not-ordinary	export n=$OLDPWD; bash x.sh
+not-ordinary	export n=$0; bash x.sh
+not-ordinary	export n=$!; bash x.sh
+not-ordinary	export n=$-; bash x.sh
+not-ordinary	export n="$*"; bash x.sh
+not-ordinary	n='a[$(git commit -m x)]' rbash -c 'echo $((n))'
+not-ordinary	rbash -c 'git commit -m x'
+not-ordinary	export n=$(cat f); /bin/rbash x.sh

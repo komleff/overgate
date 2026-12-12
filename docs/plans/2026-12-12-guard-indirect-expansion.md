@@ -1,7 +1,7 @@
 ---
 title: "Guard: косвенное исполнение через повторное вычисление значения"
 status: ready
-version: "0.5.4"
+version: "0.5.5"
 date: 2026-12-12
 tags: [overgate, hooks, guard, fail-open, critical]
 related:
@@ -116,6 +116,8 @@ Bash вычисляет значение каждой названной в нё
 - **E.** При отказе токенизатора block, если в тексте есть `$`, обратная кавычка, `[` или ключевое слово S1–S3 (`test`, `unset`, `wait`, `declare`, `typeset`, `local`, `export`, `readonly`, `let`, `read`, `mapfile`, `readarray`, `getopts`, `printf`, `for`, `select`).
 - **F.** Значение присваивания `${#name}`, `${#a[@]}`, `$#`, `$?` — безопасное целое (allow `n=${#arr[@]}; echo $((n-1))`).
 - Stdin-bash (S3): here-string и here-doc интерпретатора анализируются как код с таблицей команды; конвейер в интерпретатор при признаках S1–S3 в команде → block; `. <(…)`/`source <(…)` с признаками → block.
+
+**v0.5.5 (QA FAIL-10, решение PM).** В правиле A литерал не портит ссылка только на обычную переменную: `$_`, переменные, которые ставят bash и builtins (`REPLY`, `MAPFILE`, `OPTARG`, `BASH_*`, `COPROC`, `FUNCNAME`, `PIPESTATUS`, `PWD`/`OLDPWD`, …), позиционные и специальные параметры (кроме `$#`, `$?`) — непроверенное значение; `rbash` — интерпретатор в guard и классификаторе.
 
 **Отказ:** `GuardError` с причиной `re-evaluating expansion of unproven value cannot prove safety`. Подсказка: `[ "$n" -gt 0 ]` (в bash 5.2 `test`/`[` не вычисляют рекурсивно) или `awk` для арифметики. Классификатор commit-гейта: такие команды — `ambiguous`.
 

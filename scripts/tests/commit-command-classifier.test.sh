@@ -576,10 +576,10 @@ while IFS="$(printf '\t')" read -r expected command; do
   fi
 done < "$NEGATIVE_CONTROLS"
 # Защита от вырождения: пустой или обрезанный файл контролей не должен давать зелёный прогон.
-if [ "$NEGATIVE_COUNT" -eq 263 ]; then
+if [ "$NEGATIVE_COUNT" -eq 281 ]; then
   ok "отрицательных контролей AC4: $NEGATIVE_COUNT"
 else
-  no "отрицательных контролей AC4: $NEGATIVE_COUNT, ожидалось 263"
+  no "отрицательных контролей AC4: $NEGATIVE_COUNT, ожидалось 281"
 fi
 
 # --- План og-pzl: commit-варианты AC1 — не ordinary (повторное вычисление значения) ---
@@ -831,6 +831,34 @@ expect_class ordinary 'n=${#PATH}; echo $((n+1))'
 expect_class ordinary 'n="${#arr[@]}"; echo $((n-1))'
 expect_class ordinary 'n=$#; echo $((n+1))'
 expect_class ordinary 'for i in 1 2 3; do echo $((i*2)); done'
+
+# Fix-раунд 3 PR #36 (FAIL-10, rbash; план v0.5.5): commit-варианты — не ordinary.
+expect_not_ordinary 'true "$(cat f)"; export n=$_; bash x.sh'
+expect_not_ordinary 'true "$(cat f)"; n=$_ bash x.sh'
+expect_not_ordinary 'true "$(cat f)"; export n=${_}; bash x.sh'
+expect_not_ordinary 'true '\''a[$(git commit -m x)]'\''; export n=$_; bash x.sh'
+expect_not_ordinary 'read <f; export n=$REPLY; bash x.sh'
+expect_not_ordinary 'set -- "$(cat f)"; export n=$1; bash x.sh'
+expect_not_ordinary 'export n=$BASH_REMATCH; bash x.sh'
+expect_not_ordinary 'export n=${OPTARG}; bash x.sh'
+expect_not_ordinary 'export n=$BASH_COMMAND; bash x.sh'
+expect_not_ordinary 'export n=$MAPFILE; bash x.sh'
+expect_not_ordinary 'export n=$OLDPWD; bash x.sh'
+expect_not_ordinary 'export n=$0; bash x.sh'
+expect_not_ordinary 'export n=$!; bash x.sh'
+expect_not_ordinary 'export n=$-; bash x.sh'
+expect_not_ordinary 'export n="$*"; bash x.sh'
+expect_not_ordinary 'n='\''a[$(git commit -m x)]'\'' rbash -c '\''echo $((n))'\'''
+expect_not_ordinary 'rbash -c '\''git commit -m x'\'''
+expect_not_ordinary 'export n=$(cat f); /bin/rbash x.sh'
+# Не ломать (план v0.5.5): класс как на 428ae37.
+expect_class ordinary 'PATH="$PATH:/x" bash x.sh'
+expect_class ordinary 'export n=$HOME; bash x.sh'
+expect_class ordinary 'n=${HOME}/bin bash x.sh'
+expect_class ordinary 'n=$#; bash x.sh'
+expect_class ordinary 'n=$?; bash x.sh'
+expect_class ordinary 'rbash -c '\''echo hi'\'''
+expect_class ordinary 'bash -c '\''sleep 1'\'''
 
 # --- План P0 (2026-12-11-guard-dynamic-argv), Q1: разметка динамики для guard ------
 # Классификатор маркеры не использует; общий сканер и токенизатор проверяются здесь:

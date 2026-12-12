@@ -995,7 +995,7 @@ _DECLARATION_BUILTINS = frozenset({"declare", "typeset", "local", "export", "rea
 # Обёртки, после которых идёт обычная команда (`time read n`, `command read n`).
 _PREFIX_WRAPPERS = frozenset({"builtin", "command", "exec", "nohup", "time", "nice", "!"})
 # Правило A (план v0.5.4): слово с таким basename в любой позиции — запуск интерпретатора.
-_SHELL_INTERPRETERS = frozenset({"bash", "sh", "dash", "zsh", "ksh", "mksh", "busybox"})
+_SHELL_INTERPRETERS = frozenset({"bash", "rbash", "sh", "dash", "zsh", "ksh", "mksh", "busybox"})
 # Программы, которые сами передают строку оболочке (`script -c`, `su -c`, `watch`,
 # `flock -c`, `parallel`): для правила A это тоже запуск интерпретатора.
 _SHELL_LAUNCHERS = frozenset({"script", "su", "runuser", "sg", "watch", "flock", "parallel"})
@@ -1003,6 +1003,15 @@ _SHELL_LAUNCHERS = frozenset({"script", "su", "runuser", "sg", "watch", "flock",
 _SHELL_VALUE_LONG_OPTIONS = frozenset({"--rcfile", "--init-file"})
 # Значение присваивания без этих символов — литерал: подстановку исполнить не может.
 _UNVERIFIED_VALUE_CHARS = set("$`\\[*?")
+# FAIL-10 (план v0.5.5): переменные, которые bash и builtins присваивают сами; ссылка на
+# них в значении — не литерал (позиционные и специальные, кроме `$#`/`$?`, — тоже).
+_BASH_ASSIGNED_VARIABLES = frozenset({
+    "_", "REPLY", "MAPFILE", "OPTARG", "COPROC", "FUNCNAME", "PIPESTATUS", "DIRSTACK",
+    "GROUPS", "LINENO", "SECONDS", "EPOCHREALTIME", "EPOCHSECONDS", "PPID", "UID", "EUID",
+    "PWD", "OLDPWD", "SHLVL", "SHELLOPTS", "COMPREPLY", "HOSTNAME", "HOSTTYPE", "MACHTYPE",
+    "OSTYPE",
+})
+_BASH_ASSIGNED_PREFIXES = ("BASH", "COMP_", "READLINE_")
 _NAME_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _INTEGER_LITERAL = re.compile(r"[+-]?[0-9]+")
 _ARITHMETIC_OPERATOR_CHARS = set("+-*/%<>=!&|^~?:,() \t\n")
@@ -1342,8 +1351,30 @@ def _value_verified(value: str, analysis: _IndirectAnalysis) -> bool:
 
     if analysis.assignment_value_safe(value):
         return True
-    literal = re.sub(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})", "", value)
+
+    def ordinary_reference(match: "re.Match[str]") -> str:
+        # FAIL-10 (план v0.5.5): переменные, которые bash и builtins ставят сами
+        # (`$_`, REPLY, BASH_REMATCH, …), — источник вне таблицы присваиваний.
+        name = match.group(1) or match.group(2)
+        if name is not None and _bash_assigned_variable(name):
+            return match.group(0)
+        return ""
+
+    literal = re.sub(
+        r"\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\}|[#?]|\{[#?]\})",
+        ordinary_reference, value,
+    )
     return not (set(literal) & _UNVERIFIED_VALUE_CHARS)
+
+
+def _bash_assigned_variable(name: str) -> bool:
+    """Переменную присваивает сам bash или builtin (FAIL-10)."""
+
+    return (
+        name in _BASH_ASSIGNED_VARIABLES
+        or name in ARITHMETIC_BUILTIN_VARIABLES
+        or name.startswith(_BASH_ASSIGNED_PREFIXES)
+    )
 
 
 def _builtin_name_argument(word: str, analysis: _IndirectAnalysis) -> str | None:
@@ -1376,9 +1407,9 @@ def _implicit_target(name: str, analysis: _IndirectAnalysis) -> None:
     analysis.mark_unverified(f"implicit assignment of {name}")
 
 
-def _strip_wrappers(command: List[str], analysis: _IndirectAnalysis) -> List[str]:
+def _strip_wrappers(command: List[str]) -> List[str]:
     """Снять обёртки перед командой (FAIL-5): `time [-p]`, `!`, `command`, `builtin`,
-    `exec`, `nohup`, `nice`, `env` (её присваивания — присваивания команды, B7)."""
+    `exec`, `nohup`, `nice`, `env` (её присваивания записывает `_scan_segment`, B7)."""
 
     while command:
         head = _basename(command[0])
@@ -1394,7 +1425,7 @@ def _strip_wrappers(command: List[str], analysis: _IndirectAnalysis) -> List[str
                 command = command[1:]
             continue
         if head == "env":
-            # Присваивания `env` записывает `_scan_env` для любой позиции слова `env`.
+            # Присваивания `env` записывает `_scan_segment` для любой позиции слова `env`.
             command = _env_arguments(command[1:], None)
             continue
         break
@@ -1621,7 +1652,7 @@ def _scan_simple_segment(words: List[str], analysis: _IndirectAnalysis) -> None:
             break
         _record_assignment(match.group(1), match.group(2), match.group(3) == "+", match.group(4), analysis)
         index += 1
-    command = _strip_wrappers(words[index:], analysis)
+    command = _strip_wrappers(words[index:])
     if not command:
         return
     head = _basename(command[0])

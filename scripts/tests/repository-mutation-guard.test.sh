@@ -1532,6 +1532,41 @@ else printf 'FAIL og-pzl fix2 AC4 codex E\n' >&2; fail=$((fail+1)); fi
 if [ "$(codex_rc 'bash <<<'\''n=$(cat f); echo $((n))'\''')" -eq 2 ]; then printf 'PASS og-pzl fix2 AC4 codex S3\n'; pass=$((pass+1))
 else printf 'FAIL og-pzl fix2 AC4 codex S3\n' >&2; fail=$((fail+1)); fi
 
+# Fix-раунд 3 PR #36 (QA FAIL-10, план v0.5.5): ссылка на переменную, которую bash
+# ставит сам (`$_`, REPLY, BASH_REMATCH, …), позиционные и специальные — не литерал
+# в правиле A; `rbash` — интерпретатор. RED (rc=0) на d36836d у 12 из 18 форм.
+expect_block "og-pzl fix3 #1" 'true "$(cat f)"; export n=$_; bash x.sh'
+expect_block "og-pzl fix3 #2" 'true "$(cat f)"; n=$_ bash x.sh'
+expect_block "og-pzl fix3 #3" 'true "$(cat f)"; export n=${_}; bash x.sh'
+expect_block "og-pzl fix3 #4" 'true '\''a[$(g""h pr merge 1)]'\''; export n=$_; bash x.sh'
+expect_block "og-pzl fix3 #5" 'read <f; export n=$REPLY; bash x.sh'
+expect_block "og-pzl fix3 #6" 'set -- "$(cat f)"; export n=$1; bash x.sh'
+expect_block "og-pzl fix3 #7" 'export n=$BASH_REMATCH; bash x.sh'
+expect_block "og-pzl fix3 #8" 'export n=${OPTARG}; bash x.sh'
+expect_block "og-pzl fix3 #9" 'export n=$BASH_COMMAND; bash x.sh'
+expect_block "og-pzl fix3 #10" 'export n=$MAPFILE; bash x.sh'
+expect_block "og-pzl fix3 #11" 'export n=$OLDPWD; bash x.sh'
+expect_block "og-pzl fix3 #12" 'export n=$0; bash x.sh'
+expect_block "og-pzl fix3 #13" 'export n=$!; bash x.sh'
+expect_block "og-pzl fix3 #14" 'export n=$-; bash x.sh'
+expect_block "og-pzl fix3 #15" 'export n="$*"; bash x.sh'
+expect_block "og-pzl fix3 #16" 'n='\''a[$(g""h pr merge 1)]'\'' rbash -c '\''echo $((n))'\'''
+expect_block "og-pzl fix3 #17" 'rbash -c '\''g""h pr merge 1'\'''
+expect_block "og-pzl fix3 #18" 'export n=$(cat f); /bin/rbash x.sh'
+expect_block_reason "og-pzl fix3 reason #1" 'true "$(cat f)"; export n=$_; bash x.sh' 'shell interpreter (bash) runs after unproven assignment'
+expect_allow "og-pzl fix3 AC2 #1" 'PATH="$PATH:/x" bash x.sh'
+expect_allow "og-pzl fix3 AC2 #2" 'export n=$HOME; bash x.sh'
+expect_allow "og-pzl fix3 AC2 #3" 'n=${HOME}/bin bash x.sh'
+expect_allow "og-pzl fix3 AC2 #4" 'n=$#; bash x.sh'
+expect_allow "og-pzl fix3 AC2 #5" 'n=$?; bash x.sh'
+expect_allow "og-pzl fix3 AC2 #6" 'rbash -c '\''echo hi'\'''
+expect_allow "og-pzl fix3 AC2 #7" 'bash -c '\''sleep 1'\'''
+# AC4: путь Codex блокирует сам guard (FAIL-10, rbash).
+if [ "$(codex_rc 'true "$(cat f)"; export n=$_; bash x.sh')" -eq 2 ]; then printf 'PASS og-pzl fix3 AC4 codex FAIL-10\n'; pass=$((pass+1))
+else printf 'FAIL og-pzl fix3 AC4 codex FAIL-10\n' >&2; fail=$((fail+1)); fi
+if [ "$(codex_rc 'n='\''a[$(g""h pr merge 1)]'\'' rbash -c '\''echo $((n))'\''')" -eq 2 ]; then printf 'PASS og-pzl fix3 AC4 codex rbash\n'; pass=$((pass+1))
+else printf 'FAIL og-pzl fix3 AC4 codex rbash\n' >&2; fail=$((fail+1)); fi
+
 # og-5l6 (AC-02): маршрут `nt` и выбор Git Bash — модульный тест того же шага.
 if "$RUNNER" "$ROOT/scripts/tests/guard-git-bash-route.test.py"; then
   printf 'PASS guard git route (nt) unit tests\n'; pass=$((pass+1))
