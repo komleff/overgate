@@ -1119,6 +1119,25 @@ w_block "CR35 B6 symbolic-ref Head to main" 'git symbolic-ref Head refs/heads/ma
 w_block "CR35 B6 push head from working branch" 'git push origin head' "$PUSH_DYN"
 w_block "CR35 B6 push Head: from working branch" 'git push origin Head:' "$PUSH_DYN"
 
+# Re-review PR #35 на ac66c5c, B7 и og-7zb (RED rc=0 на ac66c5c): перенаправление в любом
+# месте сегмента bash убирает из argv — guard снимает его до разбора команды.
+w_block "CR35 B7 git >/dev/null push HEAD:master" 'git >/dev/null push origin HEAD:master' "$PUSH_PROTECTED"
+w_block "CR35 B7 git >/dev/null push HEAD:main" 'git >/dev/null push origin HEAD:main' "$PUSH_PROTECTED"
+w_block "CR35 B7 git 2>&1 push main" 'git 2>&1 push origin main' "$PUSH_PROTECTED"
+w_block "CR35 B7 git -C . >/dev/null push HEAD:main" 'git -C . >/dev/null push origin HEAD:main' "$PUSH_PROTECTED"
+m_block "CR35 B7 git >/dev/null push on main" 'git >/dev/null push'
+m_block "CR35 B7 git 2>&1 push origin on main" 'git 2>&1 push origin'
+w_block "CR35 og-7zb gh pr >/dev/null merge" 'gh pr >/dev/null merge 5' "gh pr merge"
+w_block "CR35 og-7zb gh >/dev/null pr merge" 'gh >/dev/null pr merge 5' "gh pr merge"
+w_block "CR35 og-7zb push redirect before variable" 'b=main; git push origin >/dev/null "$b"' "$PUSH_DYN"
+# Оператор в кавычках — слово argv, а не перенаправление.
+w_block "CR35 B7 quoted operator stays an argument" "gh api repos/o/r/git/refs/heads/main '>' -XDELETE"
+# Allow частых форм с перенаправлением.
+w_allow "CR35 B7 push -u HEAD 2>&1" 'git push -u origin HEAD 2>&1'
+w_allow "CR35 B7 gh pr view >/dev/null" 'gh pr view 5 >/dev/null'
+w_allow "CR35 B7 git status >/dev/null" 'git status >/dev/null'
+w_allow "CR35 B7 gh api jq > out.json" 'gh api repos/o/r/pulls --jq .x > out.json'
+
 # AC2: allow (B3: HEAD/@ — в репозитории на рабочей ветке).
 w_allow "AC2 literal branch" 'git push -u origin feature/x'
 w_allow "AC2 HEAD on working branch" 'git push origin HEAD'

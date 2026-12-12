@@ -42,6 +42,11 @@
   Именованный дескриптор (`git push origin {fd}>/dev/null`) снимается, как цифровой;
   `head`/`Head` — не `HEAD`: такой refspec и `git symbolic-ref head …` на защищённую
   ветку — отказ.
+- Перенаправление в любом месте простой команды больше не прячет мутацию (og-7zb):
+  guard снимает оператор, его цель и дескриптор до разбора команды, как bash
+  (`git >/dev/null push origin HEAD:main`, `git 2>&1 push origin main`,
+  `gh pr >/dev/null merge 5` — блок). Оператор в кавычках остаётся аргументом; если
+  кавычки в сегменте с `git`/`gh` не доказуемы, — отказ.
 
 ### Changed (allow → block)
 

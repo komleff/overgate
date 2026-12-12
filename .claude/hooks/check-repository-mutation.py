@@ -683,6 +683,56 @@ def _push_require_static_value(option: str, value: str, shown: str) -> None:
     raise _push_dynamic_error(f"option value {_display_word(shown)}")
 
 
+def _is_redirect_operator(word: str) -> bool:
+    """Слово-оператор перенаправления токенизатора: `>`, `>>`, `>&`, `&>`, `>|`, `<`,
+    `<>`, `<<`, `<<<` (цифра дескриптора — отдельное слово)."""
+
+    return bool(word) and any(char in "<>" for char in word) and set(word) <= set("<>&|")
+
+
+def _strip_segment_redirects(
+    segment: Sequence[str], raw_words: Sequence | None, shape_words: Sequence | None
+) -> tuple[List[str], Sequence | None, Sequence | None]:
+    """Re-review PR #35, B7 (og-7zb): перенаправление в любом месте сегмента bash убирает
+    из argv, и guard снимает его до разбора команды (git, gh, обёртки).
+
+    Снимаются оператор, его цель (в том числе динамическая: `>"$f"` — не аргумент) и
+    дескриптор перед ним (`N` или `{имя}`). Оператор в кавычках или после `\\` — слово
+    argv, поэтому нужен контекст кавычек; без него сегмент с оператором не доказуем.
+    """
+
+    words = list(segment)
+    if not any(_is_redirect_operator(word) for word in words):
+        return words, raw_words, shape_words
+    if shape_words is None or len(shape_words) != len(words):
+        # Без контекста кавычек оператор в кавычках неотличим от перенаправления. Для
+        # сегмента с git/gh это недоказуемо (fail-closed); прочие сегменты — как прежде.
+        if any(_basename(word) in {"git", "gh"} for word in words):
+            raise GuardError("redirection in a git/gh segment whose quoting cannot be proven")
+        return words, raw_words, shape_words
+    unquoted = parser.shell_grammar.QUOTE_NONE
+
+    def active(index: int) -> bool:
+        quotes = shape_words[index].quotes
+        return len(quotes) == len(words[index]) and all(quote == unquoted for quote in quotes)
+
+    kept: List[int] = []
+    index = 0
+    while index < len(words):
+        if _is_redirect_operator(words[index]) and active(index):
+            if kept and _REDIRECT_FD.fullmatch(words[kept[-1]]) and active(kept[-1]):
+                kept.pop()
+            index += 2
+            continue
+        kept.append(index)
+        index += 1
+
+    def pick(items: Sequence | None) -> Sequence | None:
+        return None if items is None else [items[position] for position in kept]
+
+    return [words[position] for position in kept], pick(raw_words), pick(shape_words)
+
+
 def _push_strip_redirects(tail: Sequence[str]) -> List[str]:
     """Code Review PR #35, B1: перенаправление и его цель bash убирает из argv git.
 
@@ -2508,6 +2558,7 @@ def _check_reading(
         _push_head_proof(command, segments) if depth == 0 and not alias_shell else None
     )
     for index, (segment, raw_words, shape_words) in enumerate(segments):
+        segment, raw_words, shape_words = _strip_segment_redirects(segment, raw_words, shape_words)
         reason = _check_words(segment, git_env=git_env, git_cwd=git_cwd,
                               git_context_override=git_context_override, depth=depth,
                               alias_shell=alias_shell, raw_words=raw_words,
