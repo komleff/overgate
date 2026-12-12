@@ -180,6 +180,17 @@ _GUARD_BUILTIN_GIT_SUBCOMMANDS = parser._STABLE_BUILTIN_GIT_SUBCOMMANDS | {
     "var", "verify-commit", "verify-pack", "verify-tag", "version", "whatchanged",
 }
 _PUSH_VALUE_OPTIONS = {"--repo", "--receive-pack", "--exec", "--push-option", "-o"}
+# План push (2026-12-12-guard-push-dynamic-branch), R1/R2: отказ и подсказка агенту.
+_PUSH_DYNAMIC_REASON = "dynamic git push refspec cannot prove protected branch safety"
+_PUSH_HEAD_HINT = "run `git push -u origin HEAD` as a separate call from a working branch"
+# R4: `heads/<protected>` git дополняет до `refs/heads/<protected>`.
+_PROTECTED_PUSH_SHORT = {"heads/main", "heads/master"}
+# R2: допустимые перенаправления в сегментах команды с `HEAD`/`@` и push без refspec.
+_REDIRECT_CHARS = set("<>&|0123456789")
+# R1: квотированное значение опции push — только простое `"$NAME"` или `"${NAME}"`.
+# Re-review PR #35, B5: дескриптор перенаправления — цифры или имя bash `{fd}`.
+_REDIRECT_FD = re.compile(r"[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\}")
+_SIMPLE_PARAMETER = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})")
 _PUSH_VALUE_PREFIXES = (
     "--repo=", "--receive-pack=", "--exec=", "--push-option=",
     "--signed=", "--recurse-submodules=",
@@ -301,6 +312,36 @@ def _is_protected_ref(token: str) -> bool:
     if ":" in raw:
         return raw.rsplit(":", 1)[1] in _PROTECTED
     return False
+
+
+def _is_protected_push_ref(token: str) -> bool:
+    """R4: refspec push в защищённую ветку, включая `heads/<protected>` (fail-closed)."""
+
+    if _is_protected_ref(token):
+        return True
+    raw = token.strip().lstrip("+")
+    target = raw.rsplit(":", 1)[1] if ":" in raw else raw
+    return target in _PROTECTED_PUSH_SHORT
+
+
+def _push_ref_is_head(token: str) -> bool:
+    """R2: `HEAD`, `@` или `HEAD:`/`@:` с пустым dst — текущая ветка (регистр `HEAD` любой)."""
+
+    source, separator, destination = token.partition(":")
+    if separator and destination:
+        return False
+    return source in ("HEAD", "@")
+
+
+def _push_ref_case_head(token: str) -> bool:
+    """Re-review PR #35, B6: src, отличный от `HEAD` только регистром (`head`, `Head`).
+
+    На Linux это отдельная ссылка (`.git/head` бывает symref на `main`), на ФС без учёта
+    регистра — сам `HEAD`. Подставлять текущую ветку нельзя: отказ (fail-closed).
+    """
+
+    source = token.lstrip("+").partition(":")[0]
+    return source.lower() == "head" and source != "HEAD"
 
 
 def _git_context_assignment(word: str) -> bool:
@@ -555,6 +596,164 @@ def _push_positionals(tail: Sequence[str]) -> tuple[List[str], bool]:
         index += 1
 
     return positionals, explicit_repo
+
+
+def _push_simple_quoted_parameter(value: str) -> bool:
+    """R1: значение — ровно одно квотированное `"$NAME"`/`"${NAME}"` без операторов."""
+
+    markers = parser._dynamic_markers(value)
+    if len(markers) != 1:
+        return False
+    start, end, kind, quoted = markers[0]
+    if start != 0 or end != len(value) or not quoted or kind != parser.DYNAMIC_PARAMETER:
+        return False
+    return bool(_SIMPLE_PARAMETER.fullmatch(_MARKER_ORIGINALS.get(value, "")))
+
+
+def _push_word_splits(word: str, quotes: Sequence[str] | None) -> bool:
+    """R1: неквотированная динамика (кроме арифметики), glob или brace — слова добавятся."""
+
+    if any(
+        kind != parser.DYNAMIC_ARITHMETIC and not quoted
+        for _, _, kind, quoted in parser._dynamic_markers(word)
+    ):
+        return True
+    return _active_pattern(word, quotes)
+
+
+def _push_dynamic_error(detail: str) -> GuardError:
+    return GuardError(f"{_PUSH_DYNAMIC_REASON}: {detail}; {_PUSH_HEAD_HINT}")
+
+
+def _push_require_static(tail: Sequence[str], shape: Sequence | None) -> None:
+    """R1: значение ветки и remote в argv `git push` должно быть доказуемо.
+
+    - позиционный аргумент (remote или refspec) с динамикой любого вида — отказ;
+    - неквотированная динамика (кроме арифметики), glob или brace в любом слове, включая
+      значение опции, — отказ: word splitting добавляет remote и refspec;
+    - квотированное значение опции — только простое `"$NAME"`/`"${NAME}"`; `--repo` —
+      позиция remote, его значение только литеральное;
+    - `--receive-pack`/`--exec` git выполняет через shell — отказ в любой форме.
+    """
+
+    shape = _shape_suffix(shape, tail)
+    positional_only = False
+    index = 0
+    while index < len(tail):
+        word = tail[index]
+        quotes = _word_quotes(shape, index, word)
+        lower = word.lower()
+        if _push_word_splits(word, quotes):
+            raise _push_dynamic_error(f"word {_display_word(word)} may split into several words")
+        if not positional_only:
+            if lower in ("--receive-pack", "--exec") or lower.startswith(("--receive-pack=", "--exec=")):
+                raise _push_dynamic_error(f"{word.split('=', 1)[0]} runs a command through the shell")
+            if word == "--":
+                positional_only = True
+                index += 1
+                continue
+            if lower in _PUSH_VALUE_OPTIONS:
+                if index + 1 < len(tail):
+                    value = tail[index + 1]
+                    if _push_word_splits(value, _word_quotes(shape, index + 1, value)):
+                        raise _push_dynamic_error(f"option value {word} {_display_word(value)}")
+                    _push_require_static_value(lower, value, word)
+                index += 2
+                continue
+            if lower.startswith(_PUSH_VALUE_PREFIXES):
+                name, _, value = word.partition("=")
+                _push_require_static_value(name.lower(), value, word)
+                index += 1
+                continue
+            if word.startswith("-"):
+                if parser._dynamic_markers(word):
+                    raise _push_dynamic_error(f"option {_display_word(word)}")
+                index += 1
+                continue
+        if parser._dynamic_markers(word):
+            raise _push_dynamic_error(f"positional argument {_display_word(word)}")
+        index += 1
+
+
+def _push_require_static_value(option: str, value: str, shown: str) -> None:
+    if not parser._dynamic_markers(value):
+        return
+    if option != "--repo" and _push_simple_quoted_parameter(value):
+        return
+    raise _push_dynamic_error(f"option value {_display_word(shown)}")
+
+
+def _is_redirect_operator(word: str) -> bool:
+    """Слово-оператор перенаправления токенизатора: `>`, `>>`, `>&`, `&>`, `>|`, `<`,
+    `<>`, `<<`, `<<<` (цифра дескриптора — отдельное слово)."""
+
+    return bool(word) and any(char in "<>" for char in word) and set(word) <= set("<>&|")
+
+
+def _strip_segment_redirects(
+    segment: Sequence[str], raw_words: Sequence | None, shape_words: Sequence | None
+) -> tuple[List[str], Sequence | None, Sequence | None]:
+    """Re-review PR #35, B7 (og-7zb): перенаправление в любом месте сегмента bash убирает
+    из argv, и guard снимает его до разбора команды (git, gh, обёртки).
+
+    Снимаются оператор, его цель (в том числе динамическая: `>"$f"` — не аргумент) и
+    дескриптор перед ним (`N` или `{имя}`). Оператор в кавычках или после `\\` — слово
+    argv, поэтому нужен контекст кавычек; без него сегмент с оператором не доказуем.
+    """
+
+    words = list(segment)
+    if not any(_is_redirect_operator(word) for word in words):
+        return words, raw_words, shape_words
+    if shape_words is None or len(shape_words) != len(words):
+        # Без контекста кавычек оператор в кавычках неотличим от перенаправления. Для
+        # сегмента с git/gh это недоказуемо (fail-closed); прочие сегменты — как прежде.
+        if any(_basename(word) in {"git", "gh"} for word in words):
+            raise GuardError("redirection in a git/gh segment whose quoting cannot be proven")
+        return words, raw_words, shape_words
+    unquoted = parser.shell_grammar.QUOTE_NONE
+
+    def active(index: int) -> bool:
+        quotes = shape_words[index].quotes
+        return len(quotes) == len(words[index]) and all(quote == unquoted for quote in quotes)
+
+    kept: List[int] = []
+    index = 0
+    while index < len(words):
+        if _is_redirect_operator(words[index]) and active(index):
+            if kept and _REDIRECT_FD.fullmatch(words[kept[-1]]) and active(kept[-1]):
+                kept.pop()
+            index += 2
+            continue
+        kept.append(index)
+        index += 1
+
+    def pick(items: Sequence | None) -> Sequence | None:
+        return None if items is None else [items[position] for position in kept]
+
+    return [words[position] for position in kept], pick(raw_words), pick(shape_words)
+
+
+def _push_strip_redirects(tail: Sequence[str]) -> List[str]:
+    """Code Review PR #35, B1: перенаправление и его цель bash убирает из argv git.
+
+    Иначе `git push origin 2>&1` выглядел как push с refspec `2`, `>&`, `1`, и проверка
+    текущей ветки для push без refspec не выполнялась. Цифра перед оператором считается
+    номером дескриптора: так refspec только пропадает, и решение «refspec пуст»
+    принимается строже (fail-closed).
+    """
+
+    result: List[str] = []
+    index = 0
+    while index < len(tail):
+        word = tail[index]
+        if any(char in "<>" for char in word) and set(word) <= _REDIRECT_CHARS:
+            if result and _REDIRECT_FD.fullmatch(result[-1]):
+                result.pop()
+            index += 2
+            continue
+        result.append(word)
+        index += 1
+    return result
 
 
 def _push_has_unquoted_multiword(tail: Sequence[str]) -> bool:
@@ -818,6 +1017,9 @@ def _check_git(
     env_overrides: dict[str, str] | None = None,
     git_cwd: str | None = None,
     depth: int = 0,
+    *,
+    head_push_allowed: bool = False,
+    shape_words: Sequence | None = None,
 ) -> str | None:
     environment = dict(os.environ if env_overrides is None else env_overrides)
     # CP-6: GIT_CONFIG подменяет файл только для `git config` (и для lookup guard), а
@@ -826,12 +1028,14 @@ def _check_git(
     # Имя сравнивается без учёта регистра: окружение Windows регистронезависимо.
     config_names = [name for name in environment if name.upper() == "GIT_CONFIG"]
     if not config_names:
-        return _check_git_once(args, context_override, environment, git_cwd, depth)
+        return _check_git_once(args, context_override, environment, git_cwd, depth,
+                               head_push_allowed=head_push_allowed, shape_words=shape_words)
     real_environment = {
         name: value for name, value in environment.items() if name not in config_names
     }
     for variant in (real_environment, environment):
-        reason = _check_git_once(args, context_override, variant, git_cwd, depth)
+        reason = _check_git_once(args, context_override, variant, git_cwd, depth,
+                                 head_push_allowed=head_push_allowed, shape_words=shape_words)
         if reason:
             return reason
     return None
@@ -843,6 +1047,9 @@ def _check_git_once(
     environment: dict[str, str],
     git_cwd: str | None,
     depth: int,
+    *,
+    head_push_allowed: bool = False,
+    shape_words: Sequence | None = None,
 ) -> str | None:
     subcommand, tail, shell_alias, context_changed = _git_invocation(
         args,
@@ -862,7 +1069,15 @@ def _check_git_once(
             return "force refspec push is forbidden for AI agents"
         if "--delete" in lowered or "-d" in lowered:
             return "remote branch deletion is forbidden for AI agents"
+        # R1 проверяет argv как его видит токенизатор, с контекстом кавычек; разбор
+        # refspec ниже — без перенаправлений (Code Review PR #35, B1).
+        argv_tail = tail
+        tail = _push_strip_redirects(tail)
+        positionals, explicit_repo = _push_positionals(tail)
         refspecs = _push_refspecs(tail)
+        # B2: первый позиционный аргумент git берёт как repository даже при `--repo`, и
+        # refspec — остальные. Оба разбора проверяются (fail-closed).
+        refspec_variants = [refspecs] + ([positionals[1:]] if explicit_repo else [])
         # Q2/R3, R3b (план P0): при неквотированной динамике (кроме арифметики) число
         # слов неизвестно (`-o $(echo 1 origin) HEAD:main`, `-o $X HEAD:main`), и первый
         # литеральный позиционный аргумент remote не считается: проверяется каждый.
@@ -874,17 +1089,75 @@ def _check_git_once(
         # through `--repo[=]` and the first positional is already a refspec.
         if any(token.startswith(":") and len(token) > 1 for token in candidates):
             return "remote branch deletion refspec is forbidden for AI agents"
+        # B3: шаблонный (`refs/heads/*:refs/heads/*`) и matching (`:`) refspec отправляют
+        # все ветки, как `--all`/`--branches`.
+        if any("*" in token or token.lstrip("+") == ":" for token in candidates):
+            return "pattern or matching refspec push is forbidden for AI agents"
         for token in candidates:
-            if _is_protected_ref(token):
+            if _is_protected_push_ref(token):
                 return f"direct update of protected branch via git push is forbidden: {token}"
-        if not refspecs:
-            if context_changed:
+        # R1 (план push): значение remote/refspec, известное только при запуске, не
+        # доказано. Прежние литеральные причины выше сохраняются.
+        _push_require_static(argv_tail, shape_words)
+        if any(_push_ref_case_head(token) for token in refspecs):
+            raise _push_dynamic_error("refspec differs from HEAD only by letter case")
+        head_refs = [token for token in refspecs if _push_ref_is_head(token)]
+        no_refspec = any(not variant for variant in refspec_variants)
+        if head_refs or no_refspec:
+            if context_changed and no_refspec:
                 return "git push under overridden git context cannot prove protected-branch safety"
-            if (_current_branch() or "").lower() in {"main", "master"}:
+            # R2: ветку guard читает в своём каталоге до запуска команды. Доказательство —
+            # отдельный литеральный `git push` (соседи только git add/commit/status).
+            if not head_push_allowed or context_changed:
+                raise _push_dynamic_error(
+                    "HEAD/@ or push without refspec is provable only as a standalone literal "
+                    "`git push` (neighbours: literal git add/commit/status)"
+                )
+            branch = _current_branch()
+            if not branch:
+                raise _push_dynamic_error("current branch cannot be read (detached HEAD?)")
+            if branch.lower() in {"main", "master"}:
+                if head_refs:
+                    return (
+                        "direct update of protected branch via git push is forbidden: "
+                        f"{head_refs[0]} ({branch})"
+                    )
                 return "git push from protected branch is forbidden for AI agents"
     if subcommand == "update-ref" and any(_is_protected_ref(item) for item in tail):
         return "local protected ref mutation is forbidden for AI agents"
+    # Code Review PR #35, B4: ветка-символическая ссылка на защищённую ветку
+    # (`git symbolic-ref refs/heads/alias refs/heads/main && git push origin alias`) —
+    # push такой ветки git отправляет в её цель. `HEAD` — обычное переключение ветки.
+    if subcommand == "symbolic-ref":
+        operands = _symbolic_ref_operands(tail)
+        if (
+            len(operands) >= 2
+            and operands[0] != "HEAD"
+            and _is_protected_push_ref(operands[1])
+        ):
+            return "local protected ref mutation is forbidden for AI agents"
     return None
+
+
+def _symbolic_ref_operands(tail: Sequence[str]) -> List[str]:
+    """Операнды `git symbolic-ref` без опций (`-m <причина>` занимает значение)."""
+
+    operands: List[str] = []
+    index = 0
+    while index < len(tail):
+        word = tail[index]
+        if word == "--":
+            operands.extend(tail[index + 1 :])
+            break
+        if word == "-m":
+            index += 2
+            continue
+        if word.startswith("-"):
+            index += 1
+            continue
+        operands.append(word)
+        index += 1
+    return operands
 
 
 def _gh_subcommand(args: Sequence[str]) -> tuple[str | None, List[str]]:
@@ -1825,6 +2098,7 @@ def _check_words(
     raw_words: Sequence | None = None,
     cwd_changes: bool = True,
     shape_words: Sequence | None = None,
+    head_push_allowed: bool = False,
 ) -> str | None:
     leading_env = _leading_assignments(words)
     merged_git_env = dict(os.environ if git_env is None else git_env)
@@ -1990,6 +2264,8 @@ def _check_words(
             env_overrides=merged_git_env,
             git_cwd=git_cwd,
             depth=depth,
+            head_push_allowed=head_push_allowed,
+            shape_words=shape_words[1:] if shape_words is not None else None,
         )
     if executable == "gh":
         return _check_gh(
@@ -2057,7 +2333,12 @@ def _segments(
 ) -> Iterable[tuple[Sequence[str], Sequence | None, Sequence | None]]:
     command = parser._splice_line_continuations(command)
     arithmetic_blanked = parser._blank_ranges(command, parser._arithmetic_spans(command))
-    heredocs, uncertain_heredoc = parser._heredoc_spans(arithmetic_blanked)
+    # QA PR #35, FAIL-4: here-string `<<<` — перенаправление, а не начало here-doc. Общий
+    # сканер пропускает только первую позицию `<<<` и читает `<<x` как незакрытый here-doc;
+    # текст становился неопределённым, и `git <<<x push` проходил без разбора. Для поиска
+    # here-doc here-string заменяется пробелами той же длины (смещения сохраняются),
+    # токенизатор видит оператор `<<<`, и его снимает `_strip_segment_redirects`.
+    heredocs, uncertain_heredoc = parser._heredoc_spans(arithmetic_blanked.replace("<<<", "   "))
     shell_source = parser._mask_spans(command, heredocs)
     shell_source = parser._blank_ranges(shell_source, parser._comment_spans(shell_source))
 
@@ -2135,6 +2416,115 @@ def _check_command(
     return None
 
 
+def _command_fully_literal(command: str) -> bool:
+    """R2/K1: команда без раскрытий — по исходному тексту.
+
+    Block-признаки: `$` или обратная кавычка вне одинарных кавычек (в том числе
+    экранированные), неквотированный glob или brace-expansion, непустой список
+    `_active_substitutions` или его неопределённость. Перечень опасных `${…}`/`$((…))`
+    не ведётся: запись текста в переменную и его исполнение соседним словом
+    закрывается целиком.
+    """
+
+    text = parser._splice_line_continuations(command)
+    substitutions, uncertain = parser._active_substitutions(text)
+    if substitutions or uncertain:
+        return False
+    shell_grammar = parser.shell_grammar
+    quotes: List[str] = []
+    single = double = escaped = False
+    for char in text:
+        if escaped:
+            escaped = False
+            quotes.append(shell_grammar.QUOTE_ESCAPED)
+        elif single:
+            single = char != "'"
+            quotes.append(shell_grammar.QUOTE_SINGLE)
+        elif char == "\\":
+            escaped = True
+            quotes.append(shell_grammar.QUOTE_ESCAPED)
+        elif char == "'" and not double:
+            single = True
+            quotes.append(shell_grammar.QUOTE_SINGLE)
+        elif char == '"':
+            double = not double
+            quotes.append(shell_grammar.QUOTE_DOUBLE)
+        else:
+            quotes.append(shell_grammar.QUOTE_DOUBLE if double else shell_grammar.QUOTE_NONE)
+    if single or double or escaped:
+        return False
+    if any(
+        char in "$`" and quote != shell_grammar.QUOTE_SINGLE
+        for char, quote in zip(text, quotes)
+    ):
+        return False
+    return not _active_pattern(text, quotes)
+
+
+def _strip_allowed_redirects(words: Sequence[str]) -> List[str] | None:
+    """R2: сегмент без перенаправлений, кроме `2>&1` и `>/dev/null`; иначе None."""
+
+    result: List[str] = []
+    index = 0
+    while index < len(words):
+        word = words[index]
+        if word == "2" and words[index + 1 : index + 3] == [">&", "1"]:
+            index += 3
+            continue
+        if word == ">" and words[index + 1 : index + 2] == ["/dev/null"] and not (
+            result and _REDIRECT_FD.fullmatch(result[-1])
+        ):
+            index += 2
+            continue
+        if any(char in "<>" for char in word) and set(word) <= _REDIRECT_CHARS:
+            return None
+        result.append(word)
+        index += 1
+    return result
+
+
+def _push_head_proof(command: str, segments: Sequence) -> int | None:
+    """R2 (белый список v0.5–v0.9): индекс сегмента-push, для которого `HEAD`/`@` и push
+    без refspec доказуемы чтением текущей ветки guard, или None.
+
+    Вся команда литеральная (K1); каждый сегмент — ровно `git` и сразу подкоманда, без
+    глобальных опций, присваиваний и обёрток (G1, L3); push ровно один, соседи — только
+    `git add` (литеральные пути, `-A`/`-u`/`--all`), `git commit` (`-m`, `-a`, `--amend`,
+    `--no-edit`, `-S`) и `git status`; перенаправления — только `2>&1` и `>/dev/null`.
+    """
+
+    if not _command_fully_literal(command):
+        return None
+    push_index: int | None = None
+    for index, (segment, _, _) in enumerate(segments):
+        words = _strip_allowed_redirects(list(segment))
+        if words is None or len(words) < 2 or words[0] != "git":
+            return None
+        subcommand, rest = words[1], words[2:]
+        if subcommand == "push":
+            if push_index is not None:
+                return None
+            push_index = index
+        elif subcommand == "status":
+            continue
+        elif subcommand == "add":
+            if any(word.startswith("-") and word not in {"-A", "-u", "--all", "--"} for word in rest):
+                return None
+        elif subcommand == "commit":
+            position = 0
+            while position < len(rest):
+                word = rest[position]
+                if word == "-m" and position + 1 < len(rest):
+                    position += 2
+                elif word in {"-a", "--amend", "--no-edit", "-S"}:
+                    position += 1
+                else:
+                    return None
+        else:
+            return None
+    return push_index
+
+
 def _check_reading(
     command: str, *, negative: bool, has_arithmetic: bool,
     git_env: dict[str, str] | None, git_cwd: str | None, git_context_override: bool,
@@ -2167,11 +2557,18 @@ def _check_reading(
     cwd_changes = len(segments) != 1 or any(
         _basename(word) in _CWD_CHANGING_COMMANDS for segment, _, _ in segments for word in segment
     )
-    for segment, raw_words, shape_words in segments:
+    # R2 (план push): `HEAD`/`@` и push без refspec доказуемы только для команды верхнего
+    # уровня, где push — единственный литеральный `git push`.
+    head_push_index = (
+        _push_head_proof(command, segments) if depth == 0 and not alias_shell else None
+    )
+    for index, (segment, raw_words, shape_words) in enumerate(segments):
+        segment, raw_words, shape_words = _strip_segment_redirects(segment, raw_words, shape_words)
         reason = _check_words(segment, git_env=git_env, git_cwd=git_cwd,
                               git_context_override=git_context_override, depth=depth,
                               alias_shell=alias_shell, raw_words=raw_words,
-                              cwd_changes=cwd_changes, shape_words=shape_words)
+                              cwd_changes=cwd_changes, shape_words=shape_words,
+                              head_push_allowed=index == head_push_index)
         if reason:
             return reason
     return None

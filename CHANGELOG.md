@@ -26,6 +26,29 @@
   Оператор в кавычках среди аргументов `eval` (`eval 'true' ';' 'gh pr merge 1'`) —
   fail-closed. Прежний скан литералов носителя кода видит исходный текст подстановки
   (`python3 -c "…os.system('$(echo gh pr merge 1)')"` по-прежнему блок).
+- Закрыт push в защищённую ветку через значение, известное только при запуске (og-9t5,
+  og-nk1; план `docs/plans/2026-12-12-guard-push-dynamic-branch.md`): `X="HEAD:main";
+  git push origin $X`, `b=main; git push origin "$b"`, `git push origin HEAD:{main,x}`,
+  `git push origin HEAD` и `@` на ветке `main`, `heads/main`, `--receive-pack`/`--exec`.
+  Позиционный аргумент `git push` с динамикой и неквотированная динамика в любом слове —
+  отказ `dynamic git push refspec cannot prove protected branch safety` с подсказкой
+  `git push -u origin HEAD`. `HEAD`/`@` и push без refspec проверяются по текущей ветке
+  только в полностью литеральной команде, где push — единственный `git push`, а соседи —
+  литеральные `git add`/`git commit`/`git status`; detached HEAD — отказ.
+  Перенаправление и его цель не считаются refspec (`git push origin 2>&1` на `main` —
+  push без refspec), при `--repo` проверяется и разбор, где первый позиционный аргумент —
+  repository; шаблонный (`'refs/heads/*:refs/heads/*'`) и matching (`:`) refspec — отказ,
+  как `--all`; `git symbolic-ref refs/heads/<ветка> refs/heads/main` — отказ, как `update-ref`.
+  Именованный дескриптор (`git push origin {fd}>/dev/null`) снимается, как цифровой;
+  `head`/`Head` — не `HEAD`: такой refspec и `git symbolic-ref head …` на защищённую
+  ветку — отказ.
+- Перенаправление в любом месте простой команды больше не прячет мутацию (og-7zb):
+  guard снимает оператор, его цель и дескриптор до разбора команды, как bash
+  (`git >/dev/null push origin HEAD:main`, `git 2>&1 push origin main`,
+  `gh pr >/dev/null merge 5` — блок). Оператор в кавычках остаётся аргументом; если
+  кавычки в сегменте с `git`/`gh` не доказуемы, — отказ.
+  Here-string `<<<` в любом написании (`git <<<x push`, `git 0<<< x push`,
+  `gh pr <<<x merge 5`) больше не принимается за незакрытый here-doc.
 
 ### Changed (allow → block)
 
@@ -43,6 +66,15 @@
 - Динамика в аргументах `eval`: `eval "$(ssh-agent -s)"`, `eval "$(direnv export bash)"`.
 - Динамический payload оболочки: `bash -c "$cmd"`.
 - Динамическое имя команды: `$cmd`, `"$PY" x.py`, `"$t"` в цикле.
+- `git push` в ветку из переменной или подстановки (по плану push AC3):
+  `git push origin "$BRANCH"`, `$BRANCH`, `${BRANCH}`, `git push $REMOTE $BRANCH`,
+  `git push "$REMOTE" feature/x`, `git push origin $(git branch --show-current)` и
+  в кавычках, `git push -u origin "$BRANCH"`, `git push origin $((1))`, неквотированные
+  значения опций (`-o $X`). `HEAD`/`@` или push без refspec рядом с другой командой
+  (`npm test && git push -u origin HEAD`, `git fetch && git push origin HEAD`,
+  `git push origin HEAD 2>log.txt`) или с любой динамикой в команде
+  (`git push -o "$X" origin HEAD`, `git commit -m "$MSG" && git push -u origin HEAD`).
+  Обход: отдельный вызов `git push -u origin HEAD` или литеральная ветка.
 - `gh api` под `xargs`/`parallel` — безусловно.
 
 ### Tests

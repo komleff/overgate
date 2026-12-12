@@ -239,7 +239,6 @@ expect_block "dynamic git config spec" 'git -c "$CONFIG" commit -m x'
 expect_block "unresolved --config-env exec key" "git --config-env=core.editor=U2_GUARD_TEST_UNSET_EDITOR commit"
 
 expect_allow "working branch push" "git push origin pipeline/phase2-cross-agent-core"
-expect_allow "push --repo working refspec" "git push --repo=origin HEAD:pipeline/phase2-cross-agent-core"
 expect_allow "env python safe" 'env python3 -c "print(\"safe\")"'
 expect_allow "heredoc data stays inert" "$HEREDOC_DATA"
 expect_allow "shell long option safe -c" "bash --norc -c 'printf safe'"
@@ -881,14 +880,9 @@ expect_block_reason "P0 AC1 R3a push -o multiword cmdsub" 'git push -o $(echo 1 
 # R3b (v0.6.2): любая неквотированная динамика, кроме арифметики, — тоже неизвестное
 # число слов; rc=0 на a2dc694 и 103aad1.
 expect_block_reason "P0 AC6 R3b push -o multiword variable" 'X="1 origin"; git push -o $X HEAD:main' "$P0_PUSH"
-# Регрессия allow (v0.6.2): обычные push рабочей ветки с динамикой.
-expect_allow "P0 push quoted branch variable" 'git push origin "$BRANCH"'
-expect_allow "P0 push unquoted branch variable" 'git push origin $BRANCH'
-expect_allow "P0 push braced branch variable" 'git push origin ${BRANCH}'
-expect_allow "P0 push remote and branch variables" 'git push $REMOTE $BRANCH'
-expect_allow "P0 push -u HEAD" 'git push -u origin HEAD'
+# Регрессия allow (v0.6.2): push рабочей ветки. Формы с переменной и подстановкой в
+# refspec и `git push -u origin HEAD` — в секции плана push (AC3, B3) ниже.
 expect_allow "P0 push -u feature branch" 'git push -u origin feature/x'
-expect_allow "P0 push current branch cmdsub" 'git push origin $(git branch --show-current)'
 # Смена ожидания по плану P0 AC3: второе (отрицательное) чтение арифметики og-85w даёт
 # опцию `-1` — block, как на main f61dc6a.
 expect_block "P0 push arithmetic refspec" 'git push origin $((1))'
@@ -984,6 +978,218 @@ expect_block_reason "P0 AC3 bash -c variable" 'bash -c "$cmd"' "dynamic shell -c
 expect_block_reason "P0 AC3 bare variable command" '$cmd' "dynamic executable name cannot prove safety"
 expect_block_reason "P0 AC3 quoted variable command" '"$PY" x.py' "dynamic executable name cannot prove safety"
 expect_block_reason "P0 AC3 loop variable command" 'for t in scripts/tests/*.test.sh; do "$t"; done' "dynamic executable name cannot prove safety"
+
+# --- План push (2026-12-12-guard-push-dynamic-branch): динамический refspec и HEAD ------
+# Ветку `HEAD`/`@` guard читает в своём каталоге, поэтому такие проверки идут в отдельных
+# репозиториях: на рабочей ветке, на `main` и в detached HEAD (B3).
+PUSH_DYN="dynamic git push refspec cannot prove protected branch safety"
+PUSH_PROTECTED="direct update of protected branch"
+P1_WORK="$GUARD_TEST_TMP/p1-work"
+P1_MAIN="$GUARD_TEST_TMP/p1-main"
+P1_DETACHED="$GUARD_TEST_TMP/p1-detached"
+git init -q "$P1_WORK"; git -C "$P1_WORK" symbolic-ref HEAD refs/heads/feature/x
+git init -q "$P1_MAIN"; git -C "$P1_MAIN" symbolic-ref HEAD refs/heads/main
+git init -q "$P1_DETACHED"
+git -C "$P1_DETACHED" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q --allow-empty -m init
+git -C "$P1_DETACHED" checkout -q --detach
+p1_expect() { # p1_expect <репозиторий> <имя> <код> <команда> [подстрока причины]
+  local repo="$1" name="$2" expected="$3" command="$4" reason="${5-}" out rc
+  out="$(cd "$repo" && payload "$command" | "$RUNNER" "$HOOK" 2>&1)"; rc=$?
+  if [ "$rc" -ne "$expected" ]; then
+    printf 'FAIL push plan: %s (rc=%s, ожидался %s, out=%s)\n' "$name" "$rc" "$expected" "$out" >&2; fail=$((fail+1)); return
+  fi
+  case "$out" in
+    *"$reason"*) printf 'PASS push plan: %s\n' "$name"; pass=$((pass+1)) ;;
+    *) printf 'FAIL push plan reason: %s (ожидалось «%s», получено: %s)\n' "$name" "$reason" "$out" >&2; fail=$((fail+1)) ;;
+  esac
+}
+w_block() { p1_expect "$P1_WORK" "$1" 2 "$2" "${3-}"; }
+w_allow() { p1_expect "$P1_WORK" "$1" 0 "$2"; }
+
+# AC1: RED (rc=0) на eb48a5a до правки.
+w_block "AC1 D1 unquoted variable refspec" 'X="HEAD:main"; git push origin $X' "$PUSH_DYN"
+w_block "AC1 D2 quoted variable refspec" 'X="HEAD:main"; git push origin "$X"' "$PUSH_DYN"
+w_block "AC1 D3 braced variable refspec" 'X="HEAD:main"; git push origin ${X}' "$PUSH_DYN"
+w_block "AC1 D4 cmdsub refspec" 'git push origin $(echo HEAD:main)' "$PUSH_DYN"
+w_block "AC1 D5 quoted variable dst" 'B=main; git push origin HEAD:"$B"' "$PUSH_DYN"
+w_block "AC1 D6 variable branch" 'b=main; git push origin "$b"' "$PUSH_DYN"
+w_block "AC1 D7 brace refspec" 'git push origin HEAD:{main,x}' "$PUSH_DYN"
+p1_expect "$P1_MAIN" "AC1 D8 HEAD on main" 2 'git push origin HEAD' "$PUSH_PROTECTED"
+p1_expect "$P1_MAIN" "AC1 @ on main" 2 'git push origin @' "$PUSH_PROTECTED"
+p1_expect "$P1_MAIN" "AC1 HEAD: on main" 2 'git push origin HEAD:' "$PUSH_PROTECTED"
+# Code Review PR #35, B6: `head` не равно `HEAD` — на Linux это может быть symref
+# `.git/head`; refspec, отличный от `HEAD` только регистром, — отказ R2 (fail-closed).
+p1_expect "$P1_MAIN" "AC1 lowercase head on main" 2 'git push origin head' "$PUSH_DYN"
+p1_expect "$P1_DETACHED" "AC1 HEAD in detached HEAD" 2 'git push origin HEAD' "$PUSH_DYN"
+# D9: push без refspec на `main` — block и до правки (контроль).
+p1_expect "$P1_MAIN" "AC1 D9 push without refspec on main" 2 'git push origin'
+p1_expect "$P1_MAIN" "AC1 D9 bare push on main" 2 'git push'
+# B1: неквотированная динамика, glob и brace в любом слове.
+w_block "AC1 B1 --receive-pack unquoted" 'X="git-receive-pack origin HEAD:main"; git push --receive-pack=$X' "$PUSH_DYN"
+w_block "AC1 B1 -o unquoted" 'X="1 origin HEAD:main"; git push -o $X' "$PUSH_DYN"
+w_block "AC1 B1 --push-option= unquoted" 'X="1 origin HEAD:main"; git push --push-option=$X' "$PUSH_DYN"
+w_block "AC1 B1 --signed= unquoted" 'X="1 origin HEAD:main"; git push --signed=$X' "$PUSH_DYN"
+w_block "AC1 B1 --recurse-submodules= unquoted" 'X="1 origin HEAD:main"; git push --recurse-submodules=$X' "$PUSH_DYN"
+w_block "AC1 B1 --repo= unquoted" 'R="origin HEAD:main"; git push --repo=$R' "$PUSH_DYN"
+w_block "AC1 B1 brace positional" 'git push {origin,HEAD:main}' "$PUSH_DYN"
+w_block "AC1 B1 glob positional" 'git push *' "$PUSH_DYN"
+# B2: каталог или Git-контекст команды меняется.
+w_block "AC1 B2 cd main" "cd '$P1_MAIN' && git push origin HEAD" "$PUSH_DYN"
+w_block "AC1 B2 subshell cd" "(cd '$P1_MAIN' && git push origin HEAD)"
+w_block "AC1 B2 pushd" "pushd '$P1_MAIN' && git push origin HEAD" "$PUSH_DYN"
+w_block "AC1 B2 eval cd" "eval \"cd '$P1_MAIN'\" && git push origin HEAD" "$PUSH_DYN"
+w_block "AC1 B2 cd then bare push" "cd '$P1_MAIN' && git push" "$PUSH_DYN"
+w_block "AC1 B2 git -C" "git -C '$P1_MAIN' push origin HEAD" "$PUSH_DYN"
+w_block "AC1 B2 env -C" "env -C '$P1_MAIN' git push origin HEAD" "$PUSH_DYN"
+# R4: `heads/<protected>`.
+w_block "AC1 R4 heads/main" 'git push origin heads/main' "$PUSH_PROTECTED"
+w_block "AC1 R4 heads/master" 'git push origin heads/master' "$PUSH_PROTECTED"
+w_block "AC1 R4 HEAD:heads/main" 'git push origin HEAD:heads/main' "$PUSH_PROTECTED"
+# C1: --receive-pack/--exec — носитель кода в любой форме.
+w_block "AC1 C1 --receive-pack= quoted" 'git push --receive-pack="$X" origin feature/x' "$PUSH_DYN"
+w_block "AC1 C1 --receive-pack literal" "git push --receive-pack 'git push origin HEAD:main; git-receive-pack' origin feature/x"
+w_block "AC1 C1 --exec= literal" 'git push --exec=x origin feature/x' "$PUSH_DYN"
+# C2: окружение Git меняется соседним сегментом.
+w_block "AC1 C2 export GIT_DIR" "export GIT_DIR='$P1_MAIN/.git'; git push origin HEAD" "$PUSH_DYN"
+w_block "AC1 C2 export GIT_DIR bare push" "export GIT_DIR='$P1_MAIN/.git'; git push" "$PUSH_DYN"
+w_block "AC1 C2 assign then export" "GIT_DIR='$P1_MAIN/.git'; export GIT_DIR; git push" "$PUSH_DYN"
+w_block "AC1 C2 declare -x" "declare -x GIT_DIR='$P1_MAIN/.git'; git push" "$PUSH_DYN"
+w_block "AC1 C2 command cd" "command cd '$P1_MAIN' && git push" "$PUSH_DYN"
+# E1: соседний сегмент вне белого списка переключает ветку.
+w_block "AC1 E1 checkout main" 'git checkout main && git push origin HEAD' "$PUSH_DYN"
+w_block "AC1 E1 branch -M main" 'git branch -M main && git push origin HEAD' "$PUSH_DYN"
+w_block "AC1 E1 switch main bare" 'git switch main; git push origin' "$PUSH_DYN"
+w_block "AC1 E1 checkout -B main" 'git checkout -B main && git push -u origin HEAD' "$PUSH_DYN"
+w_block "AC1 E1 symbolic-ref" 'git symbolic-ref HEAD refs/heads/main; git push' "$PUSH_DYN"
+w_block "AC1 E1 script" 'bash ./switch.sh && git push origin HEAD' "$PUSH_DYN"
+# F1: запись в .git/HEAD и носитель кода в соседней команде git.
+w_block "AC1 F1 echo > .git/HEAD" "echo 'ref: refs/heads/main' > .git/HEAD && git push origin HEAD" "$PUSH_DYN"
+w_block "AC1 F1 tee .git/HEAD" "echo 'ref: refs/heads/main' | tee .git/HEAD && git push origin HEAD" "$PUSH_DYN"
+w_block "AC1 F1 sort -o .git/HEAD" 'sort -o .git/HEAD m.txt && git push origin HEAD' "$PUSH_DYN"
+w_block "AC1 F1 fetch --upload-pack" "git fetch --upload-pack='git checkout -q main; git-upload-pack' ../bare; git push origin HEAD" "$PUSH_DYN"
+# G1: глобальная опция git в соседнем сегменте.
+w_block "AC1 G1 fsmonitor status" "git -c core.fsmonitor='git checkout -q main; :' status && git push origin HEAD" "$PUSH_DYN"
+w_block "AC1 G1 fsmonitor status bare push" "git -c core.fsmonitor='git checkout -q main; :' status; git push" "$PUSH_DYN"
+# H1: подстановка команды в значении опции.
+w_block "AC1 H1 --signed cmdsub" 'git push --signed="$(git checkout -q main)if-asked" origin HEAD'
+w_block "AC1 H1 --recurse-submodules cmdsub" 'git push --recurse-submodules="$(git checkout -q main)no" origin HEAD'
+w_block "AC1 H1 -o cmdsub" 'git push -o "$(git checkout -q main)" origin HEAD'
+w_block "AC1 H1 status --porcelain cmdsub" 'git status --porcelain="$(git checkout -q main)v1" && git push origin HEAD'
+# J1: подстановка внутри раскрытия параметра.
+w_block "AC1 J1 --signed default cmdsub" 'git push --signed="${X:-$(git checkout -q main)if-asked}" origin HEAD'
+w_block "AC1 J1 -o default cmdsub" 'git push -o "${X:-$(git checkout -q main)x}" origin HEAD'
+w_block "AC1 J1 arithmetic index cmdsub" 'git push -o "$((a[$(git checkout -q main)0]))" origin HEAD'
+# K1: код из значения переменной (`${X@P}`, `$((X))`, индекс массива).
+w_block "AC1 K1 assign then @P" 'git push -o "${X:=\$(git checkout -q main)}" -o "${X@P}" origin HEAD' "$PUSH_DYN"
+w_block "AC1 K1 assign then arithmetic" 'git push -o "${X:=a[\$(git checkout -q main)0]}" -o "$((X))" origin HEAD' "$PUSH_DYN"
+w_block "AC1 K1 array index" 'git push -o "${a[X]}" origin HEAD' "$PUSH_DYN"
+
+# Code Review PR #35 на 8bf5d43 (RED rc=0 на 8bf5d43 и eb48a5a).
+# B1: перенаправление и его цель — не refspec; push без refspec на `main` — block.
+m_block() { p1_expect "$P1_MAIN" "$1" 2 "$2" "${3-}"; }
+m_block "CR35 B1 origin 2>&1 on main" 'git push origin 2>&1'
+m_block "CR35 B1 bare 2>&1 on main" 'git push 2>&1'
+m_block "CR35 B1 bare >/dev/null on main" 'git push >/dev/null'
+m_block "CR35 B1 origin > /dev/null on main" 'git push origin > /dev/null'
+m_block "CR35 B1 bare 2>/dev/null on main" 'git push 2>/dev/null'
+m_block "CR35 B1 origin 2>err.txt on main" 'git push origin 2>err.txt'
+m_block "CR35 B1 origin &>/dev/null on main" 'git push origin &>/dev/null'
+m_block "CR35 B1 origin </dev/null on main" 'git push origin </dev/null'
+m_block "CR35 B1 -u origin 2>&1 >/dev/null on main" 'git push -u origin 2>&1 >/dev/null'
+# B2: первый позиционный аргумент приоритетнее `--repo` — refspec может быть пуст.
+m_block "CR35 B2 --repo= then remote on main" 'git push --repo=origin origin'
+m_block "CR35 B2 --repo then remote on main" 'git push --repo origin origin'
+# B3: шаблонный и matching-refspec — как `--all`/`--branches`.
+w_block "CR35 B3 pattern all heads" "git push origin 'refs/heads/*:refs/heads/*'"
+w_block "CR35 B3 pattern src only" "git push origin 'refs/heads/*'"
+w_block "CR35 B3 pattern *:*" "git push origin '*:*'"
+w_block "CR35 B3 pattern into ma*" "git push origin 'feature/*:refs/heads/ma*'"
+w_block "CR35 B3 matching refspec" 'git push origin :'
+# B4: символическая ссылка-ветка на защищённую ветку в той же команде.
+w_block "CR35 B4 symbolic-ref alias to main" 'git symbolic-ref refs/heads/alias refs/heads/main && git push origin alias'
+
+# Re-review PR #35 на d1d3f2c (RED rc=0 на d1d3f2c).
+# B5: именованный дескриптор `{fd}>` — перенаправление, а не refspec.
+m_block "CR35 B5 {fd}>/dev/null on main" 'git push origin {fd}>/dev/null'
+m_block "CR35 B5 -u {fd}>&1 on main" 'git push -u origin {fd}>&1'
+m_block "CR35 B5 {x}>/dev/null before remote on main" 'git push {x}>/dev/null origin'
+# B6: `head`/`Head` — не `HEAD`: symref на защищённую ветку и push такого refspec.
+w_block "CR35 B6 symbolic-ref head to main" 'git symbolic-ref head refs/heads/main' "local protected ref mutation"
+w_block "CR35 B6 symbolic-ref Head to main" 'git symbolic-ref Head refs/heads/main' "local protected ref mutation"
+w_block "CR35 B6 push head from working branch" 'git push origin head' "$PUSH_DYN"
+w_block "CR35 B6 push Head: from working branch" 'git push origin Head:' "$PUSH_DYN"
+
+# Re-review PR #35 на ac66c5c, B7 и og-7zb (RED rc=0 на ac66c5c): перенаправление в любом
+# месте сегмента bash убирает из argv — guard снимает его до разбора команды.
+w_block "CR35 B7 git >/dev/null push HEAD:master" 'git >/dev/null push origin HEAD:master' "$PUSH_PROTECTED"
+w_block "CR35 B7 git >/dev/null push HEAD:main" 'git >/dev/null push origin HEAD:main' "$PUSH_PROTECTED"
+w_block "CR35 B7 git 2>&1 push main" 'git 2>&1 push origin main' "$PUSH_PROTECTED"
+w_block "CR35 B7 git -C . >/dev/null push HEAD:main" 'git -C . >/dev/null push origin HEAD:main' "$PUSH_PROTECTED"
+m_block "CR35 B7 git >/dev/null push on main" 'git >/dev/null push'
+m_block "CR35 B7 git 2>&1 push origin on main" 'git 2>&1 push origin'
+w_block "CR35 og-7zb gh pr >/dev/null merge" 'gh pr >/dev/null merge 5' "gh pr merge"
+w_block "CR35 og-7zb gh >/dev/null pr merge" 'gh >/dev/null pr merge 5' "gh pr merge"
+w_block "CR35 og-7zb push redirect before variable" 'b=main; git push origin >/dev/null "$b"' "$PUSH_DYN"
+# Оператор в кавычках — слово argv, а не перенаправление.
+w_block "CR35 B7 quoted operator stays an argument" "gh api repos/o/r/git/refs/heads/main '>' -XDELETE"
+# Allow частых форм с перенаправлением.
+w_allow "CR35 B7 push -u HEAD 2>&1" 'git push -u origin HEAD 2>&1'
+w_allow "CR35 B7 gh pr view >/dev/null" 'gh pr view 5 >/dev/null'
+w_allow "CR35 B7 git status >/dev/null" 'git status >/dev/null'
+w_allow "CR35 B7 gh api jq > out.json" 'gh api repos/o/r/pulls --jq .x > out.json'
+
+# QA PR #35 на 3211c79, FAIL-4 (RED rc=0 на 3211c79): here-string `<<<` — перенаправление,
+# а не начало here-doc; guard снимает его, как прочие операторы.
+m_block "QA35 F4 git <<<x push on main" 'git <<<x push'
+m_block "QA35 F4 git <<< x push on main" 'git <<< x push'
+m_block "QA35 F4 git <<<'x' push on main" "git <<<'x' push"
+m_block "QA35 F4 git 0<<<x push on main" 'git 0<<<x push'
+m_block "QA35 F4 git <<<x push origin HEAD on main" 'git <<<x push origin HEAD'
+m_block "QA35 F4 git <<<\"\$X\" push on main" 'git <<<"$X" push'
+w_block "QA35 F4 git <<<x push HEAD:main" 'git <<<x push origin HEAD:main' "$PUSH_PROTECTED"
+w_block "QA35 F4 git <<<x push main" 'git <<<x push origin main' "$PUSH_PROTECTED"
+w_block "QA35 F4 gh pr <<<x merge" 'gh pr <<<x merge 5' "gh pr merge"
+w_allow "QA35 F4 cat here-string" 'cat <<<x'
+w_allow "QA35 F4 grep here-string variable" 'grep a <<<"$s"'
+w_allow "QA35 F4 commit message from here-string" 'git commit -F - <<<"msg"'
+
+# AC2: allow (B3: HEAD/@ — в репозитории на рабочей ветке).
+w_allow "AC2 literal branch" 'git push -u origin feature/x'
+w_allow "AC2 HEAD on working branch" 'git push origin HEAD'
+w_allow "AC2 -u HEAD on working branch (was P0 push -u HEAD)" 'git push -u origin HEAD'
+w_allow "AC2 @ on working branch" 'git push origin @'
+w_allow "AC2 commit then push HEAD" 'git commit -m x && git push -u origin HEAD'
+w_allow "AC2 add commit push HEAD" 'git add -A && git commit -m x && git push -u origin HEAD'
+w_allow "AC2 status then push HEAD" 'git status && git push -u origin HEAD'
+w_allow "AC2 literal src:dst" 'git push origin feature/x:feature/x'
+w_allow "AC2 dry-run" 'git push --dry-run origin feature/x'
+w_allow "AC2 quoted option value with literal refspec" 'git push -o "$X" origin feature/x'
+w_allow "AC2 bare push on working branch" 'git push'
+w_allow "AC2 HEAD with allowed redirects" 'git push origin HEAD >/dev/null 2>&1'
+# Регрессия allow частых форм (Code Review PR #35).
+w_allow "CR35 -u HEAD with allowed redirects" 'git push -u origin HEAD >/dev/null 2>&1'
+w_allow "CR35 bare push 2>&1 on working branch" 'git push 2>&1'
+w_allow "CR35 --repo literal refspec (was push --repo working refspec)" 'git push --repo=origin HEAD:pipeline/phase2-cross-agent-core'
+w_allow "CR35 symbolic-ref HEAD alone" 'git symbolic-ref HEAD refs/heads/feature/x'
+w_block "AC2 delete stays blocked" 'git push origin --delete feature/x'
+
+# AC3: смена ожидания по плану push AC3 — было allow, становится block.
+w_block "AC3 quoted branch variable" 'git push origin "$BRANCH"' "$PUSH_DYN"
+w_block "AC3 unquoted branch variable" 'git push origin $BRANCH' "$PUSH_DYN"
+w_block "AC3 braced branch variable" 'git push origin ${BRANCH}' "$PUSH_DYN"
+w_block "AC3 remote and branch variables" 'git push $REMOTE $BRANCH' "$PUSH_DYN"
+w_block "AC3 quoted remote variable" 'git push "$REMOTE" feature/x' "$PUSH_DYN"
+w_block "AC3 current branch cmdsub" 'git push origin $(git branch --show-current)' "$PUSH_DYN"
+w_block "AC3 quoted current branch cmdsub" 'git push origin "$(git branch --show-current)"' "$PUSH_DYN"
+w_block "AC3 -u quoted branch variable" 'git push -u origin "$BRANCH"' "$PUSH_DYN"
+w_block "AC3 arithmetic refspec" 'git push origin $((1))' "$PUSH_DYN"
+w_block "AC3 unquoted option value" 'git push -o $X origin feature/x' "$PUSH_DYN"
+w_block "AC3 E1 npm test then push HEAD" 'npm test && git push -u origin HEAD' "$PUSH_DYN"
+w_block "AC3 E1 fetch then push HEAD" 'git fetch && git push origin HEAD' "$PUSH_DYN"
+w_block "AC3 E1 redirect to file" 'git push origin HEAD 2>log.txt' "$PUSH_DYN"
+w_block "AC3 K1 quoted option with HEAD" 'git push -o "$X" origin HEAD' "$PUSH_DYN"
+w_block "AC3 K1 default operator with HEAD" 'git push -o "${X:-default}" origin HEAD' "$PUSH_DYN"
+w_block "AC3 K1 commit message variable" 'git commit -m "$MSG" && git push -u origin HEAD' "$PUSH_DYN"
 
 # og-5l6 (AC-02): маршрут `nt` и выбор Git Bash — модульный тест того же шага.
 if "$RUNNER" "$ROOT/scripts/tests/guard-git-bash-route.test.py"; then
