@@ -182,6 +182,8 @@ _GUARD_BUILTIN_GIT_SUBCOMMANDS = parser._STABLE_BUILTIN_GIT_SUBCOMMANDS | {
 _PUSH_VALUE_OPTIONS = {"--repo", "--receive-pack", "--exec", "--push-option", "-o"}
 # План push (2026-12-12-guard-push-dynamic-branch), R1/R2: отказ и подсказка агенту.
 _PUSH_DYNAMIC_REASON = "dynamic git push refspec cannot prove protected branch safety"
+# План og-pzl: отказ повторного вычисления недоказанного значения.
+_INDIRECT_REASON = "re-evaluating expansion of unproven value cannot prove safety"
 _PUSH_HEAD_HINT = "run `git push -u origin HEAD` as a separate call from a working branch"
 # R4: `heads/<protected>` git дополняет до `refs/heads/<protected>`.
 _PROTECTED_PUSH_SHORT = {"heads/main", "heads/master"}
@@ -2395,7 +2397,7 @@ def _check_command(
     if depth > 8:
         raise GuardError("shell/alias expansion is too deep")
     if (
-        parser.classify_command(command) is parser.CommandClass.AMBIGUOUS
+        parser.classify_command(command, indirect=False) is parser.CommandClass.AMBIGUOUS
         and _embedded_mutation_candidate(command)
     ):
         return "ambiguous executable context contains protected repository mutation"
@@ -2571,6 +2573,15 @@ def _check_reading(
                               head_push_allowed=index == head_push_index)
         if reason:
             return reason
+    # og-pzl: значение, которое bash вычисляет повторно (`${X@P}`, `${!X}`, арифметика по
+    # имени переменной, имя-аргумент встроенной с индексом), исполняет скрытую подстановку.
+    # Проверка — после прежних правил, чтобы их причины отказа не менялись.
+    indirect = parser.indirect_expansion_violation(command)
+    if indirect:
+        raise GuardError(
+            f"{_INDIRECT_REASON}: {indirect}; use [ \"$n\" -gt 0 ] (test does not re-evaluate) "
+            "or awk for arithmetic"
+        )
     return None
 
 

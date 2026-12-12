@@ -157,7 +157,9 @@ expect_class commit $'cat <<EOF\n$(( $(git commit -m nested-heredoc) ))\nEOF'
 expect_class commit 'echo "$(( `git commit -m nested-backtick` ))"'
 # Настоящая арифметика без команды в теле вердикт не меняет.
 expect_class ordinary 'value=$((1 + 2))'
-expect_class ordinary 'echo "$(( COUNT + 1 ))"'
+# Смена ожидания по плану og-pzl AC3 (RC1): заглавное имя в арифметике — значение
+# не доказано (bash задаёт такие переменные сам), класс ambiguous.
+expect_class ambiguous 'echo "$(( COUNT + 1 ))"'
 expect_class ordinary 'i=$((i+1))'
 expect_class ordinary 'echo "$(( n % 3 ))"'
 
@@ -574,11 +576,105 @@ while IFS="$(printf '\t')" read -r expected command; do
   fi
 done < "$NEGATIVE_CONTROLS"
 # Защита от вырождения: пустой или обрезанный файл контролей не должен давать зелёный прогон.
-if [ "$NEGATIVE_COUNT" -eq 72 ]; then
+if [ "$NEGATIVE_COUNT" -eq 144 ]; then
   ok "отрицательных контролей AC4: $NEGATIVE_COUNT"
 else
-  no "отрицательных контролей AC4: $NEGATIVE_COUNT, ожидалось 72"
+  no "отрицательных контролей AC4: $NEGATIVE_COUNT, ожидалось 144"
 fi
+
+# --- План og-pzl: commit-варианты AC1 — не ordinary (повторное вычисление значения) ---
+expect_not_ordinary() {
+  local actual; actual="$(classify "$1" 2>/dev/null)"
+  if [ "$actual" = ambiguous ] || [ "$actual" = commit ]; then ok "not ordinary: $1"
+  else no "$1 — ожидался не ordinary, получен '$actual'"; fi
+}
+expect_not_ordinary 'true "${X:=\$(git commit -m x)}" "${X@P}"'
+expect_not_ordinary 'X='\''$(git commit -m x)'\''; echo "${X@P}"'
+expect_not_ordinary 'X='\''\044(git commit -m x)'\''; echo "${X@P}"'
+expect_not_ordinary 'n='\''a[$(git commit -m x)]'\''; echo $((n))'
+expect_not_ordinary 'n='\''a[$(git commit -m x)]'\''; (( n ))'
+expect_not_ordinary 's=abcdef; n='\''a[$(git commit -m x)]'\''; echo "${s:n}"'
+expect_not_ordinary 'n='\''a[$(git commit -m x)]'\''; echo "${arr[n]}"'
+expect_not_ordinary 'n='\''a[$(git commit -m x)]'\''; [[ n -eq 0 ]]'
+expect_not_ordinary 'n='\''a[$(git commit -m x)]'\''; let n'
+expect_not_ordinary 'n='\''a[$(git commit -m x)]'\''; echo $((n))'
+expect_not_ordinary 'X='\''`git commit -m x`'\''; echo "${X@P}"'
+expect_not_ordinary 'X=$'\''\x24(git commit -m x)'\''; echo "${X@P}"'
+expect_not_ordinary 'X='\''$'\''"(git commit -m x)"; echo "${X@P}"'
+expect_not_ordinary 'n=$(<f); echo $((n))'
+expect_not_ordinary 'read n <f; echo $((n))'
+expect_not_ordinary 'echo $(( $(cat f) ))'
+expect_not_ordinary 'set -- '\''$(git commit -m x)'\''; echo "${1@P}"'
+expect_not_ordinary 'n=$(cat f); echo $[n]'
+expect_not_ordinary 'echo "${!X}"'
+expect_not_ordinary 'PS4='\''$(git commit -m x)'\''; set -x; true'
+expect_not_ordinary 'printf -v '\''a[$(git commit -m x)]'\'' x'
+expect_not_ordinary 'test -v '\''a[$(git commit -m x)]'\'''
+expect_not_ordinary 'read '\''a[$(git commit -m x)]'\'' <<<1'
+expect_not_ordinary 'declare '\''a[$(git commit -m x)]=1'\'''
+expect_not_ordinary 'declare -n r='\''a[$(git commit -m x)]'\''; r=1'
+expect_not_ordinary 'typeset -i n='\''a[$(git commit -m x)]'\'''
+expect_not_ordinary 'n=$(cat f); a[n]=1'
+expect_not_ordinary "$(printf '%s\n' 'cat <<E' '${X@P}' 'E')"
+expect_not_ordinary 'true '\''a[$(git commit -m x)]'\''; echo $((_))'
+expect_not_ordinary 'read <<< '\''a[$(git commit -m x)]'\''; echo $((REPLY))'
+expect_not_ordinary 'mapfile <<< '\''a[$(git commit -m x)]'\''; echo $((MAPFILE[0]))'
+expect_not_ordinary 's='\''a[$(git commit -m x)]'\''; [[ $s =~ (.*) ]]; echo $((BASH_REMATCH[1]))'
+expect_not_ordinary 'getopts o: v -o '\''a[$(git commit -m x)]'\''; echo $((OPTARG))'
+expect_not_ordinary 'declare -n r=n; r='\''a[$(git commit -m x)]'\''; echo $((n))'
+expect_not_ordinary 'V=n; printf -v "$V" '\''%s'\'' '\''a[$(git commit -m x)]'\''; echo $((n))'
+expect_not_ordinary 'V=PS4; printf -v "$V" '\''%s'\'' '\''$(git commit -m x)'\''; set -x; true'
+expect_not_ordinary 'V='\''a[$(git commit -m x)]'\''; printf -v "$V" x'
+expect_not_ordinary 'V='\''a[$(git commit -m x)]'\''; test -v "$V"'
+expect_not_ordinary 'V='\''a[$(git commit -m x)]'\''; [[ -v $V ]]'
+expect_not_ordinary 'let '\''x=a[$(git commit -m x)]'\'''
+expect_not_ordinary 'declare -i x='\''a[$(git commit -m x)]'\'''
+expect_not_ordinary '[[ '\''a[$(git commit -m x)]'\'' -eq 0 ]]'
+expect_not_ordinary 'a=('\''b[$(git commit -m x)]'\''); echo $((a[0]))'
+expect_not_ordinary 'echo "${!a[0]}"'
+expect_not_ordinary 'n='\''a[$(git commit -m x)]'\''; echo $(( $n ))'
+expect_not_ordinary 'f(){ echo $((n)); }; n='\''a[$(git commit -m x)]'\'' f'
+expect_not_ordinary 'pushd -n '\''a[$(git commit -m x)]'\'' >/dev/null; echo $((DIRSTACK[1]))'
+expect_not_ordinary 'RANDOM='\''a[$(git commit -m x)]'\'''
+expect_not_ordinary 'SRANDOM='\''a[$(git commit -m x)]'\'''
+expect_not_ordinary 'OPTIND='\''a[$(git commit -m x)]'\'''
+expect_not_ordinary 'HISTCMD='\''a[$(git commit -m x)]'\'''
+expect_not_ordinary 'BASHPID+='\''a[$(git commit -m x)]'\'''
+expect_not_ordinary 'declare BASHPID+='\''a[$(git commit -m x)]'\'''
+expect_not_ordinary 'RANDOM=$(cat /dev/null)'\''a[$(git commit -m x)]'\'''
+expect_not_ordinary 'n='\''a[$(git commit -m x)]'\''; declare -i n; n+=0'
+expect_not_ordinary 'declare -i n; n=$(printf '\''%s'\'' '\''a[$(git commit -m x)]'\'')'
+expect_not_ordinary 'typeset -gi n; export n='\''a[$(git commit -m x)]'\'''
+expect_not_ordinary 'declare -i n; n=('\''a[$(git commit -m x)]'\'')'
+expect_not_ordinary 'f(){ local -i k; k=$1; }; f '\''a[$(git commit -m x)]'\'''
+expect_not_ordinary ': ${n='\''a[$(git commit -m x)]'\''}; echo $((n))'
+expect_not_ordinary 'builtin printf -v n '\''%s'\'' '\''a[$(git commit -m x)]'\''; echo $((n))'
+expect_not_ordinary 'command read n <<<'\''a[$(git commit -m x)]'\''; echo $((n))'
+expect_not_ordinary 'declare -i n; command read n <<<'\''a[$(git commit -m x)]'\'''
+expect_not_ordinary 'declare -ai a; mapfile -t a <<<'\''a[$(git commit -m x)]'\'''
+expect_not_ordinary 'declare -i n=5; n+='\''a[$(git commit -m x)]'\'''
+expect_not_ordinary 'echo "${!X@U}"'
+expect_not_ordinary 'echo "${!X:-z}"'
+expect_not_ordinary 'n=$(cat f); echo "${a[@]:n}"'
+expect_not_ordinary 'n=$(cat f); echo "${@:n}"'
+expect_not_ordinary 'sleep 0 & wait -n -p '\''a[$(git commit -m x)]'\'''
+expect_not_ordinary 'read -a n <f; echo $((n[0]))'
+expect_not_ordinary 'printf -v n '\''%s'\'' '\''a[$(git commit -m x)]'\''; echo $((n))'
+expect_not_ordinary 'mapfile n <f; echo $((n[0]))'
+# AC2: класс не ухудшается (как на 428ae37).
+expect_class ordinary 'echo $((n+1))'
+expect_class ordinary 'i=0; echo $((i+1))'
+expect_class ordinary 'for ((i=0;i<3;i++)); do echo $i; done'
+expect_class ambiguous '[[ $a -eq 1 ]]'
+expect_class ordinary 'echo "${s:1:2}"'
+expect_class ordinary 'echo '\''$(date)'\'''
+expect_class ordinary 'grep -F '\''$('\'' f'
+expect_class ordinary 'printf '\''%s\n'\'' '\''`x`'\'''
+expect_class ordinary 'python3 -c '\''print("$(x)")'\'''
+expect_class ambiguous 'n=$(cat f); [ "$n" -gt 0 ]'
+expect_class ordinary 'echo "${!prefix@}"'
+expect_class ordinary 'echo "${!a[@]}"'
+expect_class ordinary 'while IFS= read -r l; do echo $((i+1)); done < f'
 
 # --- План P0 (2026-12-11-guard-dynamic-argv), Q1: разметка динамики для guard ------
 # Классификатор маркеры не использует; общий сканер и токенизатор проверяются здесь:

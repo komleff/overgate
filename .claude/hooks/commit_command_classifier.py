@@ -969,6 +969,614 @@ def _dynamic_markers(word: str) -> List[Tuple[int, int, str, bool]]:
     ]
 
 
+# --- План og-pzl (2026-12-12-guard-indirect-expansion): повторное вычисление значения ------
+#
+# Bash повторно вычисляет значение переменной в нескольких местах (sink): трансформация
+# `@P`/`@E`, косвенная ссылка `${!X}`, арифметика (рекурсивно по именам), имя-аргумент
+# встроенной команды с индексом. Текст подстановки в таком значении исполняется, хотя в
+# тексте команды активной подстановки нет. Проверяются сами sink и происхождение
+# значения (таблица присваиваний по всей команде), а не вид текста. Анализ общий для
+# guard и классификатора commit-гейта; Codex вызывает только guard.
+
+# S3/RC2: встроенные переменные bash с атрибутом `i` без `r` — присваивание само
+# вычисляет значение как арифметику. Тест сверяет перечень с `declare -p` (включение).
+ARITHMETIC_BUILTIN_VARIABLES = frozenset({"BASHPID", "HISTCMD", "OPTIND", "RANDOM", "SRANDOM"})
+# S1: присваивание этих имён исполняет значение как код (xtrace, перед приглашением).
+_CODE_STRING_VARIABLES = frozenset({"PS4", "PROMPT_COMMAND"})
+# S3: неявные присваивания с невидимой целью — при любом из них все переменные команды
+# сомнительны (вместе с `=~` и `declare -n`). `read`/`mapfile`/`readarray`/`getopts`/
+# `printf -v`/`wait -p` делают сомнительными только свои литеральные цели: их неявные
+# цели (`REPLY`, `MAPFILE`, `OPTARG`) записаны заглавными, динамические имена блокирует S2
+# (решение PM, план v0.5.2).
+_IMPLICIT_ASSIGNERS = frozenset({"select", "coproc", "eval", "pushd", "popd"})
+_DECLARATION_BUILTINS = frozenset({"declare", "typeset", "local", "export", "readonly"})
+_NAME_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_INTEGER_LITERAL = re.compile(r"[+-]?[0-9]+")
+_ARITHMETIC_OPERATOR_CHARS = set("+-*/%<>=!&|^~?:,() \t\n")
+_ARITHMETIC_COMPARISONS = frozenset({"-eq", "-ne", "-lt", "-le", "-gt", "-ge"})
+
+
+class _IndirectFinding(Exception):
+    """Найден sink повторного вычисления недоказанного значения."""
+
+
+def _matching_bracket(text: str, opening: int) -> int:
+    """Индекс парной `]` для `[` по `opening` с учётом вложенности или -1."""
+
+    depth = 0
+    index = opening
+    while index < len(text):
+        char = text[index]
+        if char == "\\":
+            index += 2
+            continue
+        if char == "[":
+            depth += 1
+        elif char == "]":
+            depth -= 1
+            if depth == 0:
+                return index
+        index += 1
+    return -1
+
+
+def _top_level_split(text: str, separator: str) -> List[str]:
+    """Разбиение по `separator` вне скобок и раскрытий (для `${v:off:len}`)."""
+
+    parts: List[str] = []
+    depth = 0
+    current: List[str] = []
+    for char in text:
+        if char in "([{":
+            depth += 1
+        elif char in ")]}" and depth:
+            depth -= 1
+        if char == separator and depth == 0:
+            parts.append("".join(current))
+            current = []
+            continue
+        current.append(char)
+    parts.append("".join(current))
+    return parts
+
+
+class _IndirectAnalysis:
+    """Таблица присваиваний и sink одной команды (без входа в подстановки)."""
+
+    def __init__(self, has_eval: bool) -> None:
+        self.has_eval = has_eval
+        self.assignments: dict = {}  # имя → список «значение безопасно»
+        self.int_variables: set = set()
+        self.int_assignments: List[Tuple[str, str, bool]] = []  # (имя, значение, +=)
+        self.sinks: List[str] = []
+        self.global_doubt = False
+
+    # --- присваивания --------------------------------------------------------------
+    def assign(self, name: str, safe: bool) -> None:
+        self.assignments.setdefault(name, []).append(safe)
+
+    def safe_variable(self, name: str) -> bool:
+        if not any(char.islower() for char in name):
+            return False
+        if self.global_doubt:
+            return False
+        return all(self.assignments.get(name, []))
+
+    # --- арифметика ----------------------------------------------------------------
+    def arithmetic_safe(self, expression: str) -> bool:
+        """Выражение из цифр, операторов и безопасных имён (S3, RB3)."""
+
+        text = expression.replace('"', "")
+        index = 0
+        while index < len(text):
+            char = text[index]
+            if char.isdigit():
+                end = index
+                while end < len(text) and (text[end].isalnum() or text[end] in "_#@"):
+                    end += 1
+                index = end
+                continue
+            if char == "$":
+                following = text[index + 1 : index + 2]
+                if following == "{":
+                    end, closed = _read_braced(text, index + 1)
+                    body = text[index + 2 : end - 1]
+                    if not closed or not _NAME_PATTERN.fullmatch(body):
+                        return False
+                    if not self.safe_variable(body):
+                        return False
+                    index = end
+                    continue
+                match = _NAME_PATTERN.match(text, index + 1)
+                if match is None or not self.safe_variable(match.group(0)):
+                    return False
+                index = match.end()
+                continue
+            if char.isalpha() or char == "_":
+                match = _NAME_PATTERN.match(text, index)
+                name = match.group(0)
+                end = match.end()
+                if end < len(text) and text[end] == "[":
+                    close = _matching_bracket(text, end)
+                    if close < 0 or not _INTEGER_LITERAL.fullmatch(text[end + 1 : close].strip()):
+                        return False
+                    end = close + 1
+                if not self.safe_variable(name):
+                    return False
+                index = end
+                continue
+            if char in _ARITHMETIC_OPERATOR_CHARS:
+                index += 1
+                continue
+            return False
+        return True
+
+    def assignment_value_safe(self, value: str) -> bool:
+        """Явное присваивание: целый литерал, пусто или результат арифметики."""
+
+        stripped = value.strip()
+        if not stripped or _INTEGER_LITERAL.fullmatch(stripped):
+            return True
+        return stripped.startswith("$((") and stripped.endswith("))")
+
+
+def _parameter_bodies(text: str, heredoc_body: bool = False) -> Tuple[List[str], List[str], bool]:
+    """Тела `${…}` и `$((…))` (вложенные тоже) вне одинарных кавычек и признак `$[`.
+
+    Подстановки команды пропускаются: их тела анализируются отдельно как команды.
+    В теле here-doc кавычки — данные, активны только `$` и обратная кавычка.
+    """
+
+    parameters: List[str] = []
+    arithmetic: List[str] = []
+    legacy = False
+    single = False
+    escaped = False
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if escaped:
+            escaped = False
+            index += 1
+            continue
+        if char == "\\" and not single:
+            escaped = True
+            index += 1
+            continue
+        if char == "'" and not heredoc_body:
+            single = not single
+            index += 1
+            continue
+        if single:
+            index += 1
+            continue
+        if text.startswith("$((", index):
+            _, end, closed = _read_parenthesized(text, index + 1)
+            if closed and _is_arithmetic_close(text, end):
+                inner = text[index + 3 : end - 2]
+                arithmetic.append(inner)
+                nested_parameters, nested_arithmetic, nested_legacy = _parameter_bodies(inner)
+                parameters.extend(nested_parameters)
+                arithmetic.extend(nested_arithmetic)
+                legacy = legacy or nested_legacy
+                index = end
+                continue
+        if text.startswith("$(", index):
+            _, end, _ = _read_parenthesized(text, index + 1)
+            index = end
+            continue
+        if char == "`":
+            close = text.find("`", index + 1)
+            index = len(text) if close < 0 else close + 1
+            continue
+        if text.startswith("$[", index):
+            legacy = True
+            index += 2
+            continue
+        if text.startswith("${", index):
+            end, closed = _read_braced(text, index + 1)
+            if not closed:
+                index += 2
+                continue
+            body = text[index + 2 : end - 1]
+            parameters.append(body)
+            nested_parameters, nested_arithmetic, nested_legacy = _parameter_bodies(body)
+            parameters.extend(nested_parameters)
+            arithmetic.extend(nested_arithmetic)
+            legacy = legacy or nested_legacy
+            index = end
+            continue
+        index += 1
+    return parameters, arithmetic, legacy
+
+
+def _check_parameter_body(body: str, analysis: _IndirectAnalysis) -> None:
+    """S1 и S3 для тела `${…}`: трансформации, косвенная ссылка, индекс, смещение."""
+
+    transformation = re.search(r"@([A-Za-z])$", body)
+    if transformation and (
+        transformation.group(1) in "PE" or (transformation.group(1) == "A" and analysis.has_eval)
+    ):
+        raise _IndirectFinding(f"${{…@{transformation.group(1)}}} re-evaluates the value")
+    if body.startswith("!") and body != "!":
+        if re.fullmatch(r"![A-Za-z_][A-Za-z0-9_]*[@*]", body) or re.fullmatch(
+            r"![A-Za-z_][A-Za-z0-9_]*\[[@*]\]", body
+        ):
+            return
+        raise _IndirectFinding("indirect reference ${!…}")
+    rest = body[1:] if body.startswith("#") and len(body) > 1 else body
+    match = re.match(r"[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-]", rest)
+    if match is None:
+        return
+    name = match.group(0)
+    position = match.end()
+    if position < len(rest) and rest[position] == "[":
+        close = _matching_bracket(rest, position)
+        if close < 0:
+            raise _IndirectFinding("unclosed array index")
+        index = rest[position + 1 : close]
+        if index not in ("@", "*"):
+            analysis.sinks.append(index)
+        position = close + 1
+    operator = rest[position:]
+    if operator.startswith(":") and not operator.startswith((":-", ":=", ":+", ":?")):
+        for part in _top_level_split(operator[1:], ":")[:2]:
+            analysis.sinks.append(part)
+    if operator.startswith((":=", "=")) and _NAME_PATTERN.fullmatch(name):
+        analysis.assign(name, False)
+
+
+def _builtin_name_argument(word: str, analysis: _IndirectAnalysis) -> str | None:
+    """S2: имя-аргумент встроенной — литеральный идентификатор, индекс — целый литерал.
+
+    Возвращает имя без индекса.
+    """
+
+    if _DYNAMIC_MARKER.search(word) or "$" in word or "`" in word:
+        raise _IndirectFinding(f"non-literal variable name argument {word!r}")
+    match = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)(?:\[(.*)\])?", word, re.S)
+    if match is None:
+        raise _IndirectFinding(f"unprovable variable name argument {word!r}")
+    index = match.group(2)
+    if index is not None and index not in ("@", "*") and not _INTEGER_LITERAL.fullmatch(index.strip()):
+        raise _IndirectFinding(f"variable name argument with non-literal index {word!r}")
+    name = match.group(1)
+    if name in _CODE_STRING_VARIABLES:
+        raise _IndirectFinding(f"assignment of {name}")
+    return name
+
+
+def _implicit_target(name: str, analysis: _IndirectAnalysis) -> None:
+    """Цель неявного присваивания (read, printf -v, mapfile, getopts, wait -p)."""
+
+    if name in ARITHMETIC_BUILTIN_VARIABLES:
+        raise _IndirectFinding(f"implicit assignment of arithmetic variable {name}")
+    analysis.int_assignments.append((name, "$UNKNOWN", False))
+    analysis.assign(name, False)
+
+
+def _scan_segment(words: List[str], analysis: _IndirectAnalysis) -> None:
+    """Присваивания, неявные присваивания и S2 одного простого сегмента."""
+
+    index = 0
+    # Служебные слова (`{`, `then`, `do`, …) перед командой не меняют её смысла.
+    while index < len(words) and words[index] in _CONTROL_PREFIXES:
+        index += 1
+    # Префиксные присваивания `n=… cmd` и отдельное присваивание.
+    while index < len(words):
+        match = re.match(r"([A-Za-z_][A-Za-z0-9_]*)(\[.*\])?(\+?)=(.*)$", words[index], re.S)
+        if not match:
+            break
+        _record_assignment(match.group(1), match.group(2), match.group(3) == "+", match.group(4), analysis)
+        index += 1
+    command = words[index:]
+    if not command:
+        return
+    # Обёртки встроенных снимаются (RC-A1).
+    while command and _basename(command[0]) in ("builtin", "command"):
+        command = command[1:]
+        while command and command[0].startswith("-") and command[0] != "--":
+            command = command[1:]
+        if command and command[0] == "--":
+            command = command[1:]
+    if not command:
+        return
+    head = _basename(command[0])
+    arguments = command[1:]
+    if any(_basename(word) in _IMPLICIT_ASSIGNERS for word in command) or "=~" in command:
+        analysis.global_doubt = True
+    if head == "for" and len(arguments) >= 2 and arguments[1] == "in":
+        analysis.assign(arguments[0], False)
+    if head == "let":
+        analysis.sinks.extend(arguments)
+    if head in _DECLARATION_BUILTINS:
+        _scan_declaration(head, arguments, analysis)
+    elif head == "printf":
+        _scan_option_names(arguments, {"v"}, set(), analysis, implicit=True)
+    elif head == "read":
+        names = _scan_option_names(arguments, {"a"}, set("dinNptu"), analysis, implicit=True)
+        for word in names:
+            _implicit_target(_builtin_name_argument(word, analysis), analysis)
+    elif head in ("mapfile", "readarray"):
+        names = _scan_option_names(arguments, set(), set("dnOsuCc"), analysis, implicit=True)
+        for word in names[-1:]:
+            _implicit_target(_builtin_name_argument(word, analysis), analysis)
+    elif head == "getopts" and len(arguments) >= 2:
+        _implicit_target(_builtin_name_argument(arguments[1], analysis), analysis)
+    elif head == "wait":
+        _scan_option_names(arguments, {"p"}, set(), analysis, implicit=True)
+    elif head == "unset":
+        for word in arguments:
+            if not word.startswith("-"):
+                _builtin_name_argument(word, analysis)
+    # `test -v`, `[ -v ]`, `[[ -v ]]` и арифметические сравнения `[[ ]]`.
+    if head in ("test", "[", "[["):
+        for position, word in enumerate(arguments):
+            if word == "-v" and position + 1 < len(arguments):
+                _builtin_name_argument(arguments[position + 1], analysis)
+    if "[[" in command:
+        for position, word in enumerate(command):
+            if word in _ARITHMETIC_COMPARISONS and 0 < position < len(command) - 1:
+                analysis.sinks.extend([command[position - 1], command[position + 1]])
+
+
+def _scan_option_names(
+    arguments: List[str], name_options: set, value_options: set,
+    analysis: _IndirectAnalysis, implicit: bool,
+) -> List[str]:
+    """Опции встроенной: значения `name_options` — имена (S2). Возвращает позиционные."""
+
+    positionals: List[str] = []
+    index = 0
+    while index < len(arguments):
+        word = arguments[index]
+        if word == "--":
+            positionals.extend(arguments[index + 1 :])
+            break
+        if word.startswith("-") and len(word) > 1 and not positionals:
+            position = 1
+            while position < len(word):
+                option = word[position]
+                if option in name_options or option in value_options:
+                    value = word[position + 1 :]
+                    if not value:
+                        index += 1
+                        value = arguments[index] if index < len(arguments) else ""
+                    if option in name_options:
+                        name = _builtin_name_argument(value, analysis)
+                        if implicit:
+                            _implicit_target(name, analysis)
+                    break
+                position += 1
+            index += 1
+            continue
+        positionals.append(word)
+        index += 1
+    return positionals
+
+
+def _record_assignment(
+    name: str, index: str | None, append: bool, value: str, analysis: _IndirectAnalysis,
+) -> None:
+    if name in _CODE_STRING_VARIABLES:
+        raise _IndirectFinding(f"assignment of {name}")
+    if name in ARITHMETIC_BUILTIN_VARIABLES and (append or not _INTEGER_LITERAL.fullmatch(value.strip())):
+        raise _IndirectFinding(f"assignment of arithmetic variable {name}")
+    if index is not None:
+        inner = index[1:-1]
+        if inner not in ("@", "*"):
+            analysis.sinks.append(inner)
+    analysis.int_assignments.append((name, value, append))
+    analysis.assign(name, analysis.assignment_value_safe(value) and not append)
+
+
+def _scan_declaration(head: str, arguments: List[str], analysis: _IndirectAnalysis) -> None:
+    flags = set()
+    for word in arguments:
+        if word.startswith(("-", "+")) and len(word) > 1 and word != "--":
+            if word.startswith("-"):
+                flags.update(word[1:])
+            continue
+        if word == "--":
+            continue
+        name_part, separator, value = word.partition("=")
+        append = name_part.endswith("+")
+        if append:
+            name_part = name_part[:-1]
+        name = _builtin_name_argument(name_part, analysis)
+        if "n" in flags:
+            analysis.global_doubt = True
+            if separator:
+                target = _builtin_name_argument(value, analysis)
+                if "[" in value:
+                    raise _IndirectFinding("nameref target with index")
+                analysis.assign(target, False)
+        if "i" in flags:
+            analysis.int_variables.add(name)
+        if name in ARITHMETIC_BUILTIN_VARIABLES and separator and (
+            append or not _INTEGER_LITERAL.fullmatch(value.strip())
+        ):
+            raise _IndirectFinding(f"assignment of arithmetic variable {name}")
+        if "[" in name_part:
+            inner = name_part[name_part.index("[") + 1 : -1]
+            if inner not in ("@", "*"):
+                analysis.sinks.append(inner)
+        if separator:
+            analysis.int_assignments.append((name, value, append))
+            # declare/export со значением — источник сомнительного значения (S3).
+            analysis.assign(name, False)
+
+
+def _compound_assignments(source: str, analysis: _IndirectAnalysis) -> None:
+    """Составное присваивание `a=(…)`/`a+=(…)`: ключи `[k]=` — арифметика, элементы
+    не из целых литералов делают массив сомнительным."""
+
+    for match in re.finditer(r"(?:^|[\s;&|(])([A-Za-z_][A-Za-z0-9_]*)(\+?)=\(", source):
+        name = match.group(1)
+        opening = match.end() - 1
+        body, _, closed = _read_parenthesized(source, opening)
+        if not closed:
+            analysis.global_doubt = True
+            continue
+        safe = True
+        for element in body.split():
+            key = re.match(r"\[(.*?)\]=(.*)$", element)
+            if key:
+                analysis.sinks.append(key.group(1))
+                element = key.group(2)
+            element = element.strip("'\"")
+            if not _INTEGER_LITERAL.fullmatch(element):
+                safe = False
+        if name in ARITHMETIC_BUILTIN_VARIABLES:
+            raise _IndirectFinding(f"assignment of arithmetic variable {name}")
+        analysis.int_assignments.append((name, "$UNKNOWN" if not safe else "0", bool(match.group(2))))
+        analysis.assign(name, safe and not match.group(2))
+
+
+def _arithmetic_commands(source: str) -> List[str]:
+    """Тела команд `((…))` и `for ((…))` (не `$((`) вне кавычек."""
+
+    bodies: List[str] = []
+    single = double = escaped = False
+    index = 0
+    while index < len(source):
+        char = source[index]
+        if escaped:
+            escaped = False
+        elif char == "\\" and not single:
+            escaped = True
+        elif char == "'" and not double:
+            single = not single
+        elif char == '"' and not single:
+            double = not double
+        elif not single and not double and source.startswith("((", index) and (
+            index == 0 or source[index - 1] != "$"
+        ):
+            _, end, closed = _read_parenthesized(source, index)
+            if closed and _is_arithmetic_close(source, end):
+                bodies.extend(source[index + 2 : end - 2].split(";"))
+                index = end
+                continue
+        index += 1
+    return bodies
+
+
+def indirect_expansion_violation(command: str, depth: int = 0) -> str | None:
+    """og-pzl: текст причины, если команда повторно вычисляет недоказанное значение."""
+
+    if depth > 8:
+        return "nested substitutions are too deep"
+    try:
+        _indirect_check(command, depth)
+    except _IndirectFinding as finding:
+        return str(finding)
+    return None
+
+
+def _indirect_check(command: str, depth: int) -> None:
+    command = _splice_line_continuations(command)
+    arithmetic_blanked = _blank_ranges(command, _arithmetic_spans(command))
+    heredocs, _ = _heredoc_spans(arithmetic_blanked.replace("<<<", "   "))
+    source = _mask_spans(command, heredocs)
+    source = _blank_ranges(source, _comment_spans(source))
+    substitutions, _ = _active_substitutions(source)
+    # Подстановка — подоболочка: её присваивания наружу не выходят, анализ отдельный.
+    for payload in substitutions:
+        reason = indirect_expansion_violation(payload, depth + 1)
+        if reason:
+            raise _IndirectFinding(reason)
+
+    marked, originals = _mark_dynamic_spans(source)
+    original = dict(originals)
+    tokens = _tokenize(marked)
+    if tokens is None:
+        return
+
+    def unmark(word: str) -> str:
+        return _DYNAMIC_MARKER.sub(lambda match: original.get(match.group(0), match.group(0)), word)
+
+    token_segments = list(_segments(tokens))
+    raw = _raw_segments(marked)
+    if raw is not None and len(raw) != len(token_segments):
+        raw = None
+    segments = []
+    for position, segment in enumerate(token_segments):
+        shape = None
+        if raw is not None and [word.value for word in raw[position].words] == list(segment):
+            shape = raw[position].words
+        segments.append([unmark(word) for word in _without_redirects(list(segment), shape)])
+    has_eval = any(_basename(word) == "eval" for segment in segments for word in segment)
+    analysis = _IndirectAnalysis(has_eval)
+
+    parameters, arithmetic, legacy = _parameter_bodies(source)
+    for heredoc in heredocs:
+        if heredoc.expands:
+            # S4: тело here-doc без кавычек раскрывается; неизвестная конструкция —
+            # переменные команды сомнительны (fail-closed).
+            analysis.global_doubt = True
+            body = command[heredoc.body_start : heredoc.body_end]
+            more_parameters, more_arithmetic, more_legacy = _parameter_bodies(body, heredoc_body=True)
+            parameters.extend(more_parameters)
+            arithmetic.extend(more_arithmetic)
+            legacy = legacy or more_legacy
+            for payload in _heredoc_substitutions(body)[0]:
+                reason = indirect_expansion_violation(payload, depth + 1)
+                if reason:
+                    raise _IndirectFinding(reason)
+    if legacy:
+        raise _IndirectFinding("legacy arithmetic $[…]")
+    # Функция — неизвестная конструкция присваивания (fail-closed).
+    if re.search(r"(?:^|[\s;&|])(?:function\s+[A-Za-z_]|[A-Za-z_][A-Za-z0-9_]*\s*\(\s*\))", source):
+        analysis.global_doubt = True
+
+    for body in parameters:
+        _check_parameter_body(body, analysis)
+    analysis.sinks.extend(arithmetic)
+    analysis.sinks.extend(_arithmetic_commands(source))
+    _compound_assignments(source, analysis)
+    for segment in segments:
+        _scan_segment(segment, analysis)
+
+    for name, value, append in analysis.int_assignments:
+        if name not in analysis.int_variables:
+            continue
+        if not analysis.arithmetic_safe(value) or (append and not analysis.safe_variable(name)):
+            raise _IndirectFinding(f"assignment to integer variable {name}")
+    for expression in analysis.sinks:
+        if not analysis.arithmetic_safe(expression):
+            raise _IndirectFinding(f"arithmetic over unproven value: {expression.strip()[:60]}")
+
+
+def _without_redirects(words: List[str], shape) -> List[str]:
+    """Слова сегмента без перенаправлений: цель `> f`/`<<< x` — не аргумент команды.
+
+    Оператор в кавычках — аргумент. Без контекста кавычек снимается только оператор:
+    его цель остаётся словом и проверяется как аргумент (строже).
+    """
+
+    result: List[str] = []
+    index = 0
+    while index < len(words):
+        word = words[index]
+        operator = bool(word) and any(char in "<>" for char in word) and set(word) <= set("<>&|")
+        if operator and shape is not None:
+            quotes = shape[index].quotes
+            unquoted = len(quotes) == len(word) and all(
+                quote == shell_grammar.QUOTE_NONE for quote in quotes
+            )
+            if unquoted:
+                if result and re.fullmatch(r"[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\}", result[-1]):
+                    result.pop()
+                index += 2
+                continue
+        elif operator:
+            index += 1
+            continue
+        result.append(word)
+        index += 1
+    return result
+
+
 def _mask_spans(source: str, spans: Sequence[_HeredocSpan]) -> str:
     return _blank_ranges(source, ((span.body_start, span.end) for span in spans))
 
@@ -1798,15 +2406,29 @@ def _residual_commit_candidate(text: str) -> bool:
     return False
 
 
-def classify_command(command: str) -> CommandClass:
-    """Классифицирует полный Bash command string без исполнения shell."""
+def classify_command(command: str, *, indirect: bool = True) -> CommandClass:
+    """Классифицирует полный Bash command string без исполнения shell.
 
+    og-pzl: повторное вычисление недоказанного значения (`${X@P}`, `$((n))` с n из
+    подстановки) может исполнить скрытый git commit, поэтому ordinary становится
+    ambiguous; commit остаётся commit. `indirect=False` — для guard, который проверяет
+    это сам и со своей причиной отказа.
+    """
+
+    verdict = _classify_command(command)
+    if indirect and verdict is CommandClass.ORDINARY and indirect_expansion_violation(command):
+        return CommandClass.AMBIGUOUS
+    return verdict
+
+
+def _classify_command(command: str) -> CommandClass:
     if not command.strip():
         return CommandClass.ORDINARY
 
     # Shell склеивает перенос строки обратной косой чертой до разбора — та же
     # нормализация выполняется первой, иначе связка команды распадалась бы.
     command = _splice_line_continuations(command)
+
 
     # Границы heredoc ищутся по источнику с ЗАТЁРТОЙ арифметикой: оператор сдвига
     # ``<<`` внутри ``$((x<<2))`` иначе принимается за начало heredoc. Затирание

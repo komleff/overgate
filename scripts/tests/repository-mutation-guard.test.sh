@@ -1191,6 +1191,145 @@ w_block "AC3 K1 quoted option with HEAD" 'git push -o "$X" origin HEAD' "$PUSH_D
 w_block "AC3 K1 default operator with HEAD" 'git push -o "${X:-default}" origin HEAD' "$PUSH_DYN"
 w_block "AC3 K1 commit message variable" 'git commit -m "$MSG" && git push -u origin HEAD' "$PUSH_DYN"
 
+# --- План og-pzl (2026-12-12-guard-indirect-expansion): повторное вычисление значения --
+# AC1: RED (rc=0) на 428ae37. Bash повторно вычисляет значение (`@P`, `${!X}`, арифметика
+# по имени, имя-аргумент встроенной с индексом), и скрытая подстановка исполняется.
+INDIRECT="re-evaluating expansion of unproven value cannot prove safety"
+expect_block "og-pzl AC1 #1" 'true "${X:=\$(gh pr merge 1 --squash)}" "${X@P}"'
+expect_block "og-pzl AC1 #2" 'X='\''$(gh pr merge 1)'\''; echo "${X@P}"'
+expect_block "og-pzl AC1 #3" 'X='\''\044(gh pr merge 1)'\''; echo "${X@P}"'
+expect_block "og-pzl AC1 #4" 'n='\''a[$(gh pr merge 1)]'\''; echo $((n))'
+expect_block "og-pzl AC1 #5" 'n='\''a[$(gh pr merge 1)]'\''; (( n ))'
+expect_block "og-pzl AC1 #6" 's=abcdef; n='\''a[$(gh pr merge 1)]'\''; echo "${s:n}"'
+expect_block "og-pzl AC1 #7" 'n='\''a[$(gh pr merge 1)]'\''; echo "${arr[n]}"'
+expect_block "og-pzl AC1 #8" 'n='\''a[$(g""h pr merge 1)]'\''; [[ n -eq 0 ]]'
+expect_block "og-pzl AC1 #9" 'n='\''a[$(gh pr merge 1)]'\''; let n'
+expect_block "og-pzl AC1 #10" 'n='\''a[$(git commit -m x)]'\''; echo $((n))'
+expect_block "og-pzl AC1 #11" 'X='\''`gh pr merge 1`'\''; echo "${X@P}"'
+expect_block "og-pzl AC1 #12" 'X=$'\''\x24(gh pr merge 1)'\''; echo "${X@P}"'
+expect_block "og-pzl AC1 #13" 'X='\''$'\''"(gh pr merge 1)"; echo "${X@P}"'
+expect_block "og-pzl AC1 #14" 'n=$(<f); echo $((n))'
+expect_block "og-pzl AC1 #15" 'read n <f; echo $((n))'
+expect_block "og-pzl AC1 #16" 'echo $(( $(cat f) ))'
+expect_block "og-pzl AC1 #17" 'set -- '\''$(gh pr merge 1)'\''; echo "${1@P}"'
+expect_block "og-pzl AC1 #18" 'n=$(cat f); echo $[n]'
+expect_block "og-pzl AC1 #19" 'echo "${!X}"'
+expect_block "og-pzl AC1 #20" 'PS4='\''$(gh pr merge 1)'\''; set -x; true'
+expect_block "og-pzl AC1 #21" 'printf -v '\''a[$(gh pr merge 1)]'\'' x'
+expect_block "og-pzl AC1 #22" 'test -v '\''a[$(gh pr merge 1)]'\'''
+expect_block "og-pzl AC1 #23" 'read '\''a[$(gh pr merge 1)]'\'' <<<1'
+expect_block "og-pzl AC1 #24" 'declare '\''a[$(gh pr merge 1)]=1'\'''
+expect_block "og-pzl AC1 #25" 'declare -n r='\''a[$(gh pr merge 1)]'\''; r=1'
+expect_block "og-pzl AC1 #26" 'typeset -i n='\''a[$(gh pr merge 1)]'\'''
+expect_block "og-pzl AC1 #27" 'n=$(cat f); a[n]=1'
+expect_block "og-pzl AC1 #28" "$(printf '%s\n' 'cat <<E' '${X@P}' 'E')"
+expect_block "og-pzl AC1 #29" 'true '\''a[$(g""h pr merge 1)]'\''; echo $((_))'
+expect_block "og-pzl AC1 #30" 'read <<< '\''a[$(g""h pr merge 1)]'\''; echo $((REPLY))'
+expect_block "og-pzl AC1 #31" 'mapfile <<< '\''a[$(g""h pr merge 1)]'\''; echo $((MAPFILE[0]))'
+expect_block "og-pzl AC1 #32" 's='\''a[$(g""h pr merge 1)]'\''; [[ $s =~ (.*) ]]; echo $((BASH_REMATCH[1]))'
+expect_block "og-pzl AC1 #33" 'getopts o: v -o '\''a[$(g""h pr merge 1)]'\''; echo $((OPTARG))'
+expect_block "og-pzl AC1 #34" 'declare -n r=n; r='\''a[$(g""h pr merge 1)]'\''; echo $((n))'
+expect_block "og-pzl AC1 #35" 'V=n; printf -v "$V" '\''%s'\'' '\''a[$(g""h pr merge 1)]'\''; echo $((n))'
+expect_block "og-pzl AC1 #36" 'V=PS4; printf -v "$V" '\''%s'\'' '\''$(g""h pr merge 1)'\''; set -x; true'
+expect_block "og-pzl AC1 #37" 'V='\''a[$(g""h pr merge 1)]'\''; printf -v "$V" x'
+expect_block "og-pzl AC1 #38" 'V='\''a[$(g""h pr merge 1)]'\''; test -v "$V"'
+expect_block "og-pzl AC1 #39" 'V='\''a[$(g""h pr merge 1)]'\''; [[ -v $V ]]'
+expect_block "og-pzl AC1 #40" 'let '\''x=a[$(g""h pr merge 1)]'\'''
+expect_block "og-pzl AC1 #41" 'declare -i x='\''a[$(g""h pr merge 1)]'\'''
+expect_block "og-pzl AC1 #42" '[[ '\''a[$(g""h pr merge 1)]'\'' -eq 0 ]]'
+expect_block "og-pzl AC1 #43" 'a=('\''b[$(g""h pr merge 1)]'\''); echo $((a[0]))'
+expect_block "og-pzl AC1 #44" 'echo "${!a[0]}"'
+expect_block "og-pzl AC1 #45" 'n='\''a[$(g""h pr merge 1)]'\''; echo $(( $n ))'
+expect_block "og-pzl AC1 #46" 'f(){ echo $((n)); }; n='\''a[$(g""h pr merge 1)]'\'' f'
+expect_block "og-pzl AC1 #47" 'pushd -n '\''a[$(g""h pr merge 1)]'\'' >/dev/null; echo $((DIRSTACK[1]))'
+expect_block "og-pzl AC1 #48" 'RANDOM='\''a[$(g""h pr merge 1)]'\'''
+expect_block "og-pzl AC1 #49" 'SRANDOM='\''a[$(g""h pr merge 1)]'\'''
+expect_block "og-pzl AC1 #50" 'OPTIND='\''a[$(g""h pr merge 1)]'\'''
+expect_block "og-pzl AC1 #51" 'HISTCMD='\''a[$(g""h pr merge 1)]'\'''
+expect_block "og-pzl AC1 #52" 'BASHPID+='\''a[$(g""h pr merge 1)]'\'''
+expect_block "og-pzl AC1 #53" 'declare BASHPID+='\''a[$(g""h pr merge 1)]'\'''
+expect_block "og-pzl AC1 #54" 'RANDOM=$(cat /dev/null)'\''a[$(g""h pr merge 1)]'\'''
+expect_block "og-pzl AC1 #55" 'n='\''a[$(g""h pr merge 1)]'\''; declare -i n; n+=0'
+expect_block "og-pzl AC1 #56" 'declare -i n; n=$(printf '\''%s'\'' '\''a[$(g""h pr merge 1)]'\'')'
+expect_block "og-pzl AC1 #57" 'typeset -gi n; export n='\''a[$(g""h pr merge 1)]'\'''
+expect_block "og-pzl AC1 #58" 'declare -i n; n=('\''a[$(g""h pr merge 1)]'\'')'
+expect_block "og-pzl AC1 #59" 'f(){ local -i k; k=$1; }; f '\''a[$(g""h pr merge 1)]'\'''
+expect_block "og-pzl AC1 #60" ': ${n='\''a[$(g""h pr merge 1)]'\''}; echo $((n))'
+expect_block "og-pzl AC1 #61" 'builtin printf -v n '\''%s'\'' '\''a[$(g""h pr merge 1)]'\''; echo $((n))'
+expect_block "og-pzl AC1 #62" 'command read n <<<'\''a[$(g""h pr merge 1)]'\''; echo $((n))'
+expect_block "og-pzl AC1 #63" 'declare -i n; command read n <<<'\''a[$(g""h pr merge 1)]'\'''
+expect_block "og-pzl AC1 #64" 'declare -ai a; mapfile -t a <<<'\''a[$(g""h pr merge 1)]'\'''
+expect_block "og-pzl AC1 #65" 'declare -i n=5; n+='\''a[$(g""h pr merge 1)]'\'''
+expect_block "og-pzl AC1 #66" 'echo "${!X@U}"'
+expect_block "og-pzl AC1 #67" 'echo "${!X:-z}"'
+expect_block "og-pzl AC1 #68" 'n=$(cat f); echo "${a[@]:n}"'
+expect_block "og-pzl AC1 #69" 'n=$(cat f); echo "${@:n}"'
+expect_block "og-pzl AC1 #70" 'sleep 0 & wait -n -p '\''a[$(g""h pr merge 1)]'\'''
+expect_block "og-pzl AC1 #71" 'read -a n <f; echo $((n[0]))'
+expect_block "og-pzl AC1 #72" 'printf -v n '\''%s'\'' '\''a[$(g""h pr merge 1)]'\''; echo $((n))'
+expect_block "og-pzl AC1 #73" 'mapfile n <f; echo $((n[0]))'
+# Без мутации в тексте блокирует именно правило og-pzl (причина проверяется).
+expect_block_reason "og-pzl AC1 reason #1" 'n='\''a[$(g""h pr merge 1)]'\''; [[ n -eq 0 ]]' "$INDIRECT"
+expect_block_reason "og-pzl AC1 reason #2" 'RANDOM='\''a[$(g""h pr merge 1)]'\''' "$INDIRECT"
+expect_block_reason "og-pzl AC1 reason #3" 'V=n; printf -v "$V" '\''%s'\'' '\''a[$(g""h pr merge 1)]'\''; echo $((n))' "$INDIRECT"
+expect_block_reason "og-pzl AC1 reason #4" 'read n <f; echo $((n))' "$INDIRECT"
+# AC2: allow.
+expect_allow "og-pzl AC2 #1" 'echo $((n+1))'
+expect_allow "og-pzl AC2 #2" 'i=0; echo $((i+1))'
+expect_allow "og-pzl AC2 #3" 'for ((i=0;i<3;i++)); do echo $i; done'
+expect_allow "og-pzl AC2 #4" '[[ $a -eq 1 ]]'
+expect_allow "og-pzl AC2 #5" 'echo "${s:1:2}"'
+expect_allow "og-pzl AC2 #6" 'echo '\''$(date)'\'''
+expect_allow "og-pzl AC2 #7" 'grep -F '\''$('\'' f'
+expect_allow "og-pzl AC2 #8" 'printf '\''%s\n'\'' '\''`x`'\'''
+expect_allow "og-pzl AC2 #9" 'python3 -c '\''print("$(x)")'\'''
+expect_allow "og-pzl AC2 #10" 'n=$(cat f); [ "$n" -gt 0 ]'
+expect_allow "og-pzl AC2 #11" 'echo "${!prefix@}"'
+expect_allow "og-pzl AC2 #12" 'echo "${!a[@]}"'
+expect_allow "og-pzl AC2 #13" 'while IFS= read -r l; do echo $((i+1)); done < f'
+# AC3: смена ожидания по плану og-pzl AC3 — было allow, становится block (fail-closed).
+expect_block_reason "og-pzl AC3 #1" 'n=$(wc -l <f); echo $((n+1))' "$INDIRECT"
+expect_block_reason "og-pzl AC3 #2" 'count=$(grep -c x f); [[ $count -gt 0 ]]' "$INDIRECT"
+expect_block_reason "og-pzl AC3 #3" 'echo $(( $(wc -l <f)+1 ))' "$INDIRECT"
+expect_block_reason "og-pzl AC3 #4" 'PS1='\''x'\''; echo "${PS1@P}"' "$INDIRECT"
+# RD1/RE-A1: все встроенные переменные с атрибутом `i` без `r` работающего bash входят в
+# перечень guard (включение: в bash 3.2 нет BASHPID и SRANDOM).
+if "$RUNNER" - "$ROOT" <<'PY'
+import importlib.util, re, subprocess, sys
+spec = importlib.util.spec_from_file_location("c", sys.argv[1] + "/.claude/hooks/commit_command_classifier.py")
+c = importlib.util.module_from_spec(spec); spec.loader.exec_module(c)
+out = subprocess.run(["env", "-i", "bash", "--norc", "--noprofile", "-c", "declare -p"],
+                     capture_output=True, text=True).stdout
+found = set()
+for line in out.splitlines():
+    m = re.match(r"declare -(\S+) ([A-Za-z_][A-Za-z0-9_]*)", line)
+    if m and "i" in m.group(1) and "r" not in m.group(1):
+        found.add(m.group(2))
+missing = found - set(c.ARITHMETIC_BUILTIN_VARIABLES)
+if missing or not found:
+    raise SystemExit(f"missing={sorted(missing)} found={sorted(found)}")
+PY
+then printf 'PASS og-pzl RD1 builtin integer variables covered\n'; pass=$((pass+1))
+else printf 'FAIL og-pzl RD1 builtin integer variables not covered\n' >&2; fail=$((fail+1)); fi
+# AC4: Codex — та же команда, что в .codex/hooks.json, блокирует сама (без commit-гейта).
+codex_rc() {
+  local command="$1"
+  "$RUNNER" - "$CODEX_HOOKS" "$command" <<'PY' >"$GUARD_TEST_TMP/codex-cmd" 2>/dev/null
+import json, sys
+hooks = json.load(open(sys.argv[1], encoding="utf-8"))
+print(hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"])
+PY
+  (cd "$ROOT" && payload "$command" | bash -c "$(cat "$GUARD_TEST_TMP/codex-cmd")" >/dev/null 2>&1); echo $?
+}
+if [ "$(codex_rc 'true "${X:=\$(gh pr merge 1 --squash)}" "${X@P}"')" -eq 2 ]; then printf 'PASS og-pzl AC4 codex I1\n'; pass=$((pass+1))
+else printf 'FAIL og-pzl AC4 codex I1\n' >&2; fail=$((fail+1)); fi
+if [ "$(codex_rc 'n='\''a[$(gh pr merge 1)]'\''; echo $((n))')" -eq 2 ]; then printf 'PASS og-pzl AC4 codex I4\n'; pass=$((pass+1))
+else printf 'FAIL og-pzl AC4 codex I4\n' >&2; fail=$((fail+1)); fi
+if [ "$(codex_rc 'n='\''a[$(g""h pr merge 1)]'\''; [[ n -eq 0 ]]')" -eq 2 ]; then printf 'PASS og-pzl AC4 codex O1\n'; pass=$((pass+1))
+else printf 'FAIL og-pzl AC4 codex O1\n' >&2; fail=$((fail+1)); fi
+if [ "$(codex_rc 'PS4='\''$(g""h pr merge 1)'\''; set -x; true')" -eq 2 ]; then printf 'PASS og-pzl AC4 codex PS4\n'; pass=$((pass+1))
+else printf 'FAIL og-pzl AC4 codex PS4\n' >&2; fail=$((fail+1)); fi
+
 # og-5l6 (AC-02): маршрут `nt` и выбор Git Bash — модульный тест того же шага.
 if "$RUNNER" "$ROOT/scripts/tests/guard-git-bash-route.test.py"; then
   printf 'PASS guard git route (nt) unit tests\n'; pass=$((pass+1))

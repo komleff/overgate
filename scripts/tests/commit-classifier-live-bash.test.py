@@ -113,6 +113,23 @@ def bash_executes_commit(command: str) -> tuple[bool, str]:
         shutil.rmtree(work.parent, ignore_errors=True)
 
 
+def bash_version() -> tuple[int, int]:
+    result = subprocess.run(["bash", "-c", "echo ${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"],
+                            capture_output=True, text=True)
+    major, minor = result.stdout.split()[:2]
+    return int(major), int(minor)
+
+
+def unsupported_by_bash(command: str, version: tuple[int, int]) -> str | None:
+    """План og-pzl: трансформации `@P`/`@E` есть с bash 4.4, `wait -p` — с 5.1."""
+
+    if ("@P}" in command or "@E}" in command) and version < (4, 4):
+        return "bash < 4.4: нет @P/@E"
+    if "wait -n -p" in command and version < (5, 1):
+        return "bash < 5.1: нет wait -p"
+    return None
+
+
 def classify(command: str) -> str:
     result = subprocess.run(["sh", str(LAUNCHER), str(CLASSIFIER), "classify"], input=command,
                             capture_output=True, text=True, encoding="utf-8")
@@ -126,9 +143,14 @@ class LiveBashDifferential(unittest.TestCase):
     def test_executed_commit_is_never_ordinary(self):
         executed = 0
         cases = controls()
-        self.assertEqual(len(cases), 72, "список контролей AC4 неполон")
+        self.assertEqual(len(cases), 144, "список контролей AC4 и og-pzl неполон")
+        version = bash_version()
         for _, command in cases:
             with self.subTest(command=command):
+                skip = unsupported_by_bash(command, version)
+                if skip:
+                    print(f"SKIP {skip}: {command}", file=sys.stderr)
+                    continue
                 ran, live = bash_executes_commit(command)
                 verdict = classify(live)
                 if ran:

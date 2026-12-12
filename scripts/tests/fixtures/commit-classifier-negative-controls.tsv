@@ -85,3 +85,76 @@ not-ordinary	cd . && sed -n '2q'$((0))';1e git commit -m x' data.txt
 not-ordinary	sed -n '2q'"$((0))"';1e git commit -m x' data.txt
 not-ordinary	sed -n '2q'$((0))';1e git commit -m x' data.txt
 not-ordinary	true; awk '{print} '$((1))'{system("git commit -m x")}' data.txt
+# План og-pzl (2026-12-12-guard-indirect-expansion): повторное вычисление значения, commit-варианты AC1.
+not-ordinary	true "${X:=\$(git commit -m x)}" "${X@P}"
+not-ordinary	X='$(git commit -m x)'; echo "${X@P}"
+not-ordinary	X='\044(git commit -m x)'; echo "${X@P}"
+not-ordinary	n='a[$(git commit -m x)]'; echo $((n))
+not-ordinary	n='a[$(git commit -m x)]'; (( n ))
+not-ordinary	s=abcdef; n='a[$(git commit -m x)]'; echo "${s:n}"
+not-ordinary	n='a[$(git commit -m x)]'; echo "${arr[n]}"
+not-ordinary	n='a[$(git commit -m x)]'; [[ n -eq 0 ]]
+not-ordinary	n='a[$(git commit -m x)]'; let n
+not-ordinary	n='a[$(git commit -m x)]'; echo $((n))
+not-ordinary	X='`git commit -m x`'; echo "${X@P}"
+not-ordinary	X=$'\x24(git commit -m x)'; echo "${X@P}"
+not-ordinary	X='$'"(git commit -m x)"; echo "${X@P}"
+not-ordinary	n=$(<f); echo $((n))
+not-ordinary	read n <f; echo $((n))
+not-ordinary	echo $(( $(cat f) ))
+not-ordinary	set -- '$(git commit -m x)'; echo "${1@P}"
+not-ordinary	n=$(cat f); echo $[n]
+not-ordinary	echo "${!X}"
+not-ordinary	PS4='$(git commit -m x)'; set -x; true
+not-ordinary	printf -v 'a[$(git commit -m x)]' x
+not-ordinary	test -v 'a[$(git commit -m x)]'
+not-ordinary	read 'a[$(git commit -m x)]' <<<1
+not-ordinary	declare 'a[$(git commit -m x)]=1'
+not-ordinary	declare -n r='a[$(git commit -m x)]'; r=1
+not-ordinary	typeset -i n='a[$(git commit -m x)]'
+not-ordinary	n=$(cat f); a[n]=1
+not-ordinary	true 'a[$(git commit -m x)]'; echo $((_))
+not-ordinary	read <<< 'a[$(git commit -m x)]'; echo $((REPLY))
+not-ordinary	mapfile <<< 'a[$(git commit -m x)]'; echo $((MAPFILE[0]))
+not-ordinary	s='a[$(git commit -m x)]'; [[ $s =~ (.*) ]]; echo $((BASH_REMATCH[1]))
+not-ordinary	getopts o: v -o 'a[$(git commit -m x)]'; echo $((OPTARG))
+not-ordinary	declare -n r=n; r='a[$(git commit -m x)]'; echo $((n))
+not-ordinary	V=n; printf -v "$V" '%s' 'a[$(git commit -m x)]'; echo $((n))
+not-ordinary	V=PS4; printf -v "$V" '%s' '$(git commit -m x)'; set -x; true
+not-ordinary	V='a[$(git commit -m x)]'; printf -v "$V" x
+not-ordinary	V='a[$(git commit -m x)]'; test -v "$V"
+not-ordinary	V='a[$(git commit -m x)]'; [[ -v $V ]]
+not-ordinary	let 'x=a[$(git commit -m x)]'
+not-ordinary	declare -i x='a[$(git commit -m x)]'
+not-ordinary	[[ 'a[$(git commit -m x)]' -eq 0 ]]
+not-ordinary	a=('b[$(git commit -m x)]'); echo $((a[0]))
+not-ordinary	echo "${!a[0]}"
+not-ordinary	n='a[$(git commit -m x)]'; echo $(( $n ))
+not-ordinary	f(){ echo $((n)); }; n='a[$(git commit -m x)]' f
+not-ordinary	pushd -n 'a[$(git commit -m x)]' >/dev/null; echo $((DIRSTACK[1]))
+not-ordinary	RANDOM='a[$(git commit -m x)]'
+not-ordinary	SRANDOM='a[$(git commit -m x)]'
+not-ordinary	OPTIND='a[$(git commit -m x)]'
+not-ordinary	HISTCMD='a[$(git commit -m x)]'
+not-ordinary	BASHPID+='a[$(git commit -m x)]'
+not-ordinary	declare BASHPID+='a[$(git commit -m x)]'
+not-ordinary	RANDOM=$(cat /dev/null)'a[$(git commit -m x)]'
+not-ordinary	n='a[$(git commit -m x)]'; declare -i n; n+=0
+not-ordinary	declare -i n; n=$(printf '%s' 'a[$(git commit -m x)]')
+not-ordinary	typeset -gi n; export n='a[$(git commit -m x)]'
+not-ordinary	declare -i n; n=('a[$(git commit -m x)]')
+not-ordinary	f(){ local -i k; k=$1; }; f 'a[$(git commit -m x)]'
+not-ordinary	: ${n='a[$(git commit -m x)]'}; echo $((n))
+not-ordinary	builtin printf -v n '%s' 'a[$(git commit -m x)]'; echo $((n))
+not-ordinary	command read n <<<'a[$(git commit -m x)]'; echo $((n))
+not-ordinary	declare -i n; command read n <<<'a[$(git commit -m x)]'
+not-ordinary	declare -ai a; mapfile -t a <<<'a[$(git commit -m x)]'
+not-ordinary	declare -i n=5; n+='a[$(git commit -m x)]'
+not-ordinary	echo "${!X@U}"
+not-ordinary	echo "${!X:-z}"
+not-ordinary	n=$(cat f); echo "${a[@]:n}"
+not-ordinary	n=$(cat f); echo "${@:n}"
+not-ordinary	sleep 0 & wait -n -p 'a[$(git commit -m x)]'
+not-ordinary	read -a n <f; echo $((n[0]))
+not-ordinary	printf -v n '%s' 'a[$(git commit -m x)]'; echo $((n))
+not-ordinary	mapfile n <f; echo $((n[0]))
