@@ -347,3 +347,10 @@ not-ordinary	export PWD=/; cd .; export n="1$PWD"; bash ../x.sh
 not-ordinary	OLDPWD=x; cd . ; n=1$OLDPWD bash ../x.sh
 not-ordinary	declare PWD=x; cd .; m=$PWD; n=1$m bash ../x.sh
 not-ordinary	export PATH="$PATH:$PWD/bin"; bash x.sh
+# B15 (план v0.5.10): commit-варианты.
+not-ordinary	cd 'a[$(git commit -m x)]'; p=~0; export n=1$p; bash x.sh
+not-ordinary	cd 'a[$(git commit -m x)]'; export n=x~1; bash x.sh
+not-ordinary	cd 'a[$(git commit -m x)]'; p=~-0; n=1$p bash x.sh
+not-ordinary	cd 'a[$(git commit -m x)]'; p=~+0; n=1$p bash x.sh
+not-ordinary	cd 'a[$(git commit -m x)]'; n=1:~0 bash x.sh
+not-ordinary	cd -- "$D"; p=~0; export n=1$p; bash x.sh

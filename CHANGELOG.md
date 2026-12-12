@@ -42,6 +42,7 @@
   verified/pwd/unproven — `A=foo; B=$A/x bash …`, `ROOT=$PWD; OUT=$ROOT/out bash …`,
   `export A=1; B=$A bash …` снова allow; `p=$PWD; q=$p; n=1$q` — отказ. План v0.5.9:
   `PWD=1; cd …; n=1$PWD`, `p=~+; n=1$p` — отказ (`cd` переприсваивает PWD/OLDPWD).
+  План v0.5.10: тильда стека каталогов (`p=~0; n=1$p`, `n=x~1`) — тоже pwd-ссылка.
 - Закрыт fail-open защиты репозитория (og-2te): подстановка разрезала argv `gh`/`git`,
   и merge PR, удаление `main` и push в `main` проходили все хуки
   (`gh api …/heads/main $(echo) -X DELETE`, `gh api -q $(echo .) --method=DELETE "…/$B"`,

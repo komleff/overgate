@@ -1659,6 +1659,19 @@ expect_block "og-pzl fix7 FAIL-12 #3" 'OLDPWD=x; cd . ; n=1$OLDPWD bash ../x.sh'
 expect_block "og-pzl fix7 FAIL-12 #4" 'declare PWD=x; cd .; m=$PWD; n=1$m bash ../x.sh'
 expect_block "og-pzl fix7 FAIL-12 #5" 'export PATH="$PATH:$PWD/bin"; bash x.sh'
 
+# B15 (Code Review, план v0.5.10): тильда стека каталогов `~N`, `~±N` — pwd-ссылка;
+# `~` и `~user` — HOME (verified).
+expect_block "og-pzl fix8 #1" 'cd '\''a[$(g""h pr merge 1)]'\''; p=~0; export n=1$p; bash x.sh'
+expect_block "og-pzl fix8 #2" 'cd '\''a[$(g""h pr merge 1)]'\''; export n=x~1; bash x.sh'
+expect_block "og-pzl fix8 #3" 'cd '\''a[$(g""h pr merge 1)]'\''; p=~-0; n=1$p bash x.sh'
+expect_block "og-pzl fix8 #4" 'cd '\''a[$(g""h pr merge 1)]'\''; p=~+0; n=1$p bash x.sh'
+expect_block "og-pzl fix8 #5" 'cd '\''a[$(g""h pr merge 1)]'\''; n=1:~0 bash x.sh'
+expect_block "og-pzl fix8 #6" 'cd -- "$D"; p=~0; export n=1$p; bash x.sh'
+expect_allow "og-pzl fix8 AC2 #1" 'n=~0 bash x.sh'
+expect_allow "og-pzl fix8 AC2 #2" 'n=~ bash x.sh'
+expect_allow "og-pzl fix8 AC2 #3" 'n=~/bin bash x.sh'
+expect_allow "og-pzl fix8 AC2 #4" 'export P=~root/bin; bash x.sh'
+
 # og-5l6 (AC-02): маршрут `nt` и выбор Git Bash — модульный тест того же шага.
 if "$RUNNER" "$ROOT/scripts/tests/guard-git-bash-route.test.py"; then
   printf 'PASS guard git route (nt) unit tests\n'; pass=$((pass+1))

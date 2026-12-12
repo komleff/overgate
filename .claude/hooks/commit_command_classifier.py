@@ -1445,7 +1445,7 @@ def _value_origin(
     - verified: целое или литерал без подстановок и glob; ссылки `$NAME`/`${NAME}` только
       на verified и окружение (`A=foo`, `PATH="$PATH:/x"`, `FOO=$HOME/bin`);
     - pwd: простое `=`, значение начинается ровно со ссылки на `$PWD`/`$OLDPWD` (или
-      `~+`/`~-`) либо на pwd-переменную, остальное — verified. Это абсолютный путь с
+      `~+`/`~-`/`~N`/`~±N`) либо на pwd-переменную, остальное — verified. Это абсолютный путь с
       ведущим `/`: арифметика падает на синтаксисе раньше индекса из имени каталога;
     - unproven: остальное. pwd-ссылка после любого символа (`1$PWD`, `1:~+`) или в `+=` —
       unproven: путь делится по компонентам, и индекс вычисляется (B13, FAIL-11).
@@ -1462,7 +1462,9 @@ def _value_origin(
         nonlocal result
         tilde = match.group(3)
         name = match.group(1) or match.group(2) or (
-            None if tilde is None else ("PWD" if tilde == "~+" else "OLDPWD")
+            # `~-` — OLDPWD; `~+`, `~N`, `~+N`, `~-N` — PWD и стек каталогов (B15,
+            # план v0.5.10): все — каталоги с любым именем, происхождение не ниже pwd.
+            None if tilde is None else ("OLDPWD" if tilde == "~-" else "PWD")
         )
         if name is None:
             return ""  # `$#`, `$?` — целые
@@ -1475,7 +1477,7 @@ def _value_origin(
         return "$"  # остаётся `$` — значение unproven
 
     literal = re.sub(
-        r"\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\}|[#?]|\{[#?]\})|(~[+-])",
+        r"\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\}|[#?]|\{[#?]\})|(~[+-]?[0-9]+|~[+-])",
         reference, value,
     )
     if set(literal) & _UNVERIFIED_VALUE_CHARS:
