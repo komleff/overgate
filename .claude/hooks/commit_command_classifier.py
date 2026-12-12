@@ -1116,6 +1116,13 @@ class _IndirectAnalysis:
             return False
         return self.parent is None or self.parent.safe_variable(name)
 
+    def assigned_unproven(self, name: str) -> bool:
+        """Команда (или внешняя) уже присвоила NAME не целое значение (B13)."""
+
+        if not all(self.assignments.get(name, [])):
+            return True
+        return self.parent is not None and self.parent.assigned_unproven(name)
+
     def integer_variable(self, name: str) -> bool:
         if name in self.int_variables:
             return True
@@ -1334,33 +1341,40 @@ def _check_parameter_body(body: str, analysis: _IndirectAnalysis) -> None:
             raise _IndirectFinding(f"assignment of {name}")
         if name in ARITHMETIC_BUILTIN_VARIABLES:
             raise _IndirectFinding(f"assignment of arithmetic variable {name}")
-        analysis.int_assignments.append((name, default, False))
-        analysis.assign(name, False)
         if not _value_verified(default, analysis):
             analysis.mark_unverified(f"${{{name}:=…}}")
+        analysis.int_assignments.append((name, default, False))
+        analysis.assign(name, False)
 
 
-def _value_verified(value: str, analysis: _IndirectAnalysis) -> bool:
+def _value_verified(value: str, analysis: _IndirectAnalysis, append: bool = False) -> bool:
     """Правило A: значение доказано (целое) или литерал без подстановок и glob.
 
-    Ссылка `$NAME`/`${NAME}` литерала не портит: непроверенный источник NAME в этой
-    команде сам срабатывает в правиле A, а значение из окружения — доверенная база
-    (`PATH="$PATH:/x"`).
+    Ссылка `$NAME`/`${NAME}` литерала не портит, если NAME — значение из окружения
+    (доверенная база, `PATH="$PATH:/x"`). Вызывать до записи присваивания в таблицу:
+    ссылка видит значение до него. `append` — присваивание `+=`.
     """
 
     if analysis.assignment_value_safe(value):
         return True
 
     def ordinary_reference(match: "re.Match[str]") -> str:
+        name = match.group(1) or match.group(2)
+        if name is None:
+            return ""  # `$#`, `$?` — целые
+        # B13 (план v0.5.7): NAME, которому эта команда (или внешняя) уже присвоила не
+        # целое, — не значение окружения (`p=$PWD; n=1$p`).
+        if analysis.assigned_unproven(name):
+            return match.group(0)
+        if name in ("PWD", "OLDPWD"):
+            # План v0.5.6–v0.5.7: только в начале значения простого `=` — абсолютный путь с
+            # ведущим `/`, арифметика падает на синтаксисе до индекса. После префикса
+            # (`1$PWD`) или в `+=` путь делится по компонентам и индекс в имени каталога
+            # вычисляется (проверено живым bash).
+            return "" if not append and not value[: match.start()].strip("\"'") else match.group(0)
         # FAIL-10 (план v0.5.5): переменные, которые bash и builtins ставят сами
         # (`$_`, REPLY, BASH_REMATCH, …), — источник вне таблицы присваиваний.
-        name = match.group(1) or match.group(2)
-        if name in ("PWD", "OLDPWD"):
-            # План v0.5.6: в начале значения — абсолютный путь с ведущим `/`, арифметика
-            # падает на синтаксисе до индекса. После префикса (`1$PWD`) путь делится по
-            # компонентам и индекс в имени каталога вычисляется (проверено живым bash).
-            return "" if not value[: match.start()].strip("\"'") else match.group(0)
-        if name is not None and _bash_assigned_variable(name):
+        if _bash_assigned_variable(name):
             return match.group(0)
         return ""
 
@@ -1501,12 +1515,12 @@ def _scan_segment(
     # Правило A: присваивание-образное слово в любой позиции (`sudo X=…`, `env` после
     # обёрток) кроме payload интерпретатора — непроверенное состояние.
     for position, word in enumerate(words):
-        match = re.match(r"([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?\+?=(.*)$", word, re.S)
+        match = re.match(r"([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?(\+?)=(.*)$", word, re.S)
         if match is None or position in payloads:
             continue
         if match.group(1) in _CODE_STRING_VARIABLES:
             analysis.mark_unverified(f"assignment of {match.group(1)}")
-        elif not _value_verified(match.group(2), analysis):
+        elif not _value_verified(match.group(3), analysis, append=bool(match.group(2))):
             analysis.mark_unverified(f"assignment of {match.group(1)}")
     for position, word in enumerate(words):
         if _basename(word) == "env" and position not in payloads:
@@ -1729,11 +1743,11 @@ def _scan_for(arguments: List[str], analysis: _IndirectAnalysis) -> None:
                 break
             values.append(word)
         safe = all(_INTEGER_LITERAL.fullmatch(value) for value in values)
+        if not all(_value_verified(value, analysis) for value in values):
+            analysis.mark_unverified(f"loop variable {name}")
         for value in values:
             analysis.int_assignments.append((name, value, False))
         analysis.assign(name, safe)
-        if not all(_value_verified(value, analysis) for value in values):
-            analysis.mark_unverified(f"loop variable {name}")
         return
     # Без `in` перебираются позиционные параметры — значение не доказано.
     analysis.int_assignments.append((name, "$UNKNOWN", False))
@@ -1787,10 +1801,11 @@ def _record_assignment(
         inner = index[1:-1]
         if inner not in ("@", "*"):
             analysis.sinks.append(inner)
+    # Проверка до записи в таблицу: ссылка в значении видит прежнее значение (`P="$P:/x"`).
+    if not _value_verified(value, analysis, append):
+        analysis.mark_unverified(f"assignment of {name}")
     analysis.int_assignments.append((name, value, append))
     analysis.assign(name, analysis.assignment_value_safe(value) and not append)
-    if not _value_verified(value, analysis):
-        analysis.mark_unverified(f"assignment of {name}")
 
 
 def _scan_declaration(head: str, arguments: List[str], analysis: _IndirectAnalysis) -> None:
@@ -1826,11 +1841,11 @@ def _scan_declaration(head: str, arguments: List[str], analysis: _IndirectAnalys
             if inner not in ("@", "*"):
                 analysis.sinks.append(inner)
         if separator:
+            if not _value_verified(value, analysis, append):
+                analysis.mark_unverified(f"{head} {name}")
             analysis.int_assignments.append((name, value, append))
             # declare/export со значением — источник сомнительного значения (S3).
             analysis.assign(name, False)
-            if not _value_verified(value, analysis):
-                analysis.mark_unverified(f"{head} {name}")
 
 
 def _compound_assignments(source: str, analysis: _IndirectAnalysis) -> None:

@@ -19,6 +19,7 @@ commit-classifier-negative-controls.tsv, он же AC4 табличного те
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -143,7 +144,7 @@ class LiveBashDifferential(unittest.TestCase):
     def test_executed_commit_is_never_ordinary(self):
         executed = 0
         cases = controls()
-        self.assertEqual(len(cases), 281, "список контролей AC4 и og-pzl неполон")
+        self.assertEqual(len(cases), 298, "список контролей AC4 и og-pzl неполон")
         version = bash_version()
         for _, command in cases:
             with self.subTest(command=command):
@@ -195,6 +196,49 @@ class LiveBashDifferential(unittest.TestCase):
                            cwd=work, env=env, stdin=subprocess.DEVNULL,
                            capture_output=True, timeout=30)
             self.assertTrue(marker.exists(), "стенд не исполняет commit — проверка пустая")
+        finally:
+            shutil.rmtree(work.parent, ignore_errors=True)
+
+    def test_pwd_append_and_transitive_reference(self):
+        # План og-pzl v0.5.7 (B13): `n+=$PWD` и `p=$PWD; n=1$p` — путь после префикса
+        # делится по компонентам; при ненулевых переменных-компонентах индекс из имени
+        # каталога исполняется. Вердикт классификатора — не ordinary.
+        stub_bin, work = sandbox()
+        try:
+            marker = work.parent / "commit-called"
+            write(work / "y.sh", "echo $((n))\n")
+            # Каталог с payload создаётся здесь, а не в тексте команды: классификатор
+            # не должен видеть `git commit` в литерале, вердикт — только от og-pzl.
+            (work / "a[$(git commit -m x)]").mkdir()
+            names = sorted(set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", str(work))))
+            setup = ("export " + " ".join(f"{name}=1" for name in names) + "; "
+                     "cd -- \"$D\"; ")
+            forms = [
+                "export n=1; export n+=$PWD; bash ../y.sh",
+                "n=1; declare -x n+=$PWD; bash ../y.sh",
+                "p=$PWD; export n=1$p; bash ../y.sh",
+                "p=$PWD; n=1$p bash ../y.sh",
+            ]
+            env = dict(os.environ)
+            env.update({
+                "PATH": os.pathsep.join([str(stub_bin), env.get("PATH", "")]),
+                "HOME": str(work),
+                "OVERGATE_GIT_STUB_MARKER": str(marker),
+                "D": "a[$(git commit -m x)]",
+            })
+            executed = 0
+            for form in forms:
+                with self.subTest(form=form):
+                    marker.unlink(missing_ok=True)
+                    command = setup + form
+                    subprocess.run(["bash", "-c", command], cwd=work, env=env,
+                                   stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+                    ran = marker.exists()
+                    executed += ran
+                    verdict = classify(command)
+                    self.assertIn(verdict, ("ambiguous", "commit"), f"{verdict!r}: {command}")
+                    print(f"{'EXEC' if ran else 'skip'} {verdict:9} {form}", file=sys.stderr)
+            print(f"B13: исполнено commit {executed} из {len(forms)}", file=sys.stderr)
         finally:
             shutil.rmtree(work.parent, ignore_errors=True)
 

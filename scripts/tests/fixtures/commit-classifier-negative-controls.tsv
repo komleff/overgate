@@ -298,3 +298,21 @@ not-ordinary	export n="$*"; bash x.sh
 not-ordinary	n='a[$(git commit -m x)]' rbash -c 'echo $((n))'
 not-ordinary	rbash -c 'git commit -m x'
 not-ordinary	export n=$(cat f); /bin/rbash x.sh
+# Микро-раунд 5 PR #36 (B13, FAIL-11; план v0.5.7): commit-варианты.
+not-ordinary	export n+=$PWD; bash x.sh
+not-ordinary	declare -x n+=$PWD; bash x.sh
+not-ordinary	p=$PWD; export n=1$p; bash x.sh
+not-ordinary	p=$PWD; n=1$p bash x.sh
+not-ordinary	n+=$OLDPWD bash x.sh
+not-ordinary	p=$(cat f); q=$p; export n=$q; bash x.sh
+not-ordinary	read -r p <f; export n=x$p; bash x.sh
+not-ordinary	export tmp=1 claude=1 s=1 scratchpad=1 w=1; cd 'a[$(git commit -m x)]'; export n=1; export n+=$PWD; bash x.sh
+not-ordinary	export tmp=1 claude=1 s=1 scratchpad=1 w=1; cd 'a[$(git commit -m x)]'; p=$PWD; n=1$p bash x.sh
+not-ordinary	p=$PWD; export n=$p; bash x.sh
+not-ordinary	m=$PWD; n=1$m bash ../x.sh
+not-ordinary	export m=$PWD; export n="1$m"; bash ../x.sh
+not-ordinary	m=${PWD}; n=1${m} bash ../x.sh
+not-ordinary	n=$PWD; n=1$n; export n; bash ../x.sh
+not-ordinary	export n=1; export n+=$PWD; bash ../x.sh
+not-ordinary	declare -x n=1; declare n+=$PWD; bash ../x.sh
+not-ordinary	cd . ; m=$OLDPWD; n=1$m bash ../x.sh

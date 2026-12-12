@@ -576,10 +576,10 @@ while IFS="$(printf '\t')" read -r expected command; do
   fi
 done < "$NEGATIVE_CONTROLS"
 # Защита от вырождения: пустой или обрезанный файл контролей не должен давать зелёный прогон.
-if [ "$NEGATIVE_COUNT" -eq 281 ]; then
+if [ "$NEGATIVE_COUNT" -eq 298 ]; then
   ok "отрицательных контролей AC4: $NEGATIVE_COUNT"
 else
-  no "отрицательных контролей AC4: $NEGATIVE_COUNT, ожидалось 281"
+  no "отрицательных контролей AC4: $NEGATIVE_COUNT, ожидалось 298"
 fi
 
 # --- План og-pzl: commit-варианты AC1 — не ordinary (повторное вычисление значения) ---
@@ -866,6 +866,34 @@ expect_class ordinary 'n=$#; bash x.sh'
 expect_class ordinary 'n=$?; bash x.sh'
 expect_class ordinary 'rbash -c '\''echo hi'\'''
 expect_class ordinary 'bash -c '\''sleep 1'\'''
+
+# Микро-раунд 5 PR #36 (B13, FAIL-11; план v0.5.7): commit-варианты — не ordinary.
+expect_not_ordinary 'export n+=$PWD; bash x.sh'
+expect_not_ordinary 'declare -x n+=$PWD; bash x.sh'
+expect_not_ordinary 'p=$PWD; export n=1$p; bash x.sh'
+expect_not_ordinary 'p=$PWD; n=1$p bash x.sh'
+expect_not_ordinary 'n+=$OLDPWD bash x.sh'
+expect_not_ordinary 'p=$(cat f); q=$p; export n=$q; bash x.sh'
+expect_not_ordinary 'read -r p <f; export n=x$p; bash x.sh'
+expect_not_ordinary 'export tmp=1 claude=1 s=1 scratchpad=1 w=1; cd '\''a[$(git commit -m x)]'\''; export n=1; export n+=$PWD; bash x.sh'
+expect_not_ordinary 'export tmp=1 claude=1 s=1 scratchpad=1 w=1; cd '\''a[$(git commit -m x)]'\''; p=$PWD; n=1$p bash x.sh'
+expect_not_ordinary 'p=$PWD; export n=$p; bash x.sh'
+expect_not_ordinary 'm=$PWD; n=1$m bash ../x.sh'
+expect_not_ordinary 'export m=$PWD; export n="1$m"; bash ../x.sh'
+expect_not_ordinary 'm=${PWD}; n=1${m} bash ../x.sh'
+expect_not_ordinary 'n=$PWD; n=1$n; export n; bash ../x.sh'
+expect_not_ordinary 'export n=1; export n+=$PWD; bash ../x.sh'
+expect_not_ordinary 'declare -x n=1; declare n+=$PWD; bash ../x.sh'
+expect_not_ordinary 'cd . ; m=$OLDPWD; n=1$m bash ../x.sh'
+# Не ломать (план v0.5.7): класс как на 428ae37.
+expect_class ordinary 'export PYTHONPATH=$PWD && bash scripts/x.sh'
+expect_class ordinary 'ROOT=$PWD bash scripts/x.sh'
+expect_class ordinary 'export PATH="$PWD/node_modules/.bin:$PATH"; bash scripts/x.sh'
+expect_class ordinary 'cd sub && OUT=$PWD/out bash build.sh'
+expect_class ordinary 'PATH="$PATH:/x" bash x.sh'
+expect_class ordinary 'export FOO=$HOME/bin; bash x.sh'
+expect_class ordinary 'export PATH="$HOME/bin:$PATH"; bash x.sh'
+expect_class ordinary 'i=1; n=$i bash x.sh'
 
 # --- План P0 (2026-12-11-guard-dynamic-argv), Q1: разметка динамики для guard ------
 # Классификатор маркеры не использует; общий сканер и токенизатор проверяются здесь:

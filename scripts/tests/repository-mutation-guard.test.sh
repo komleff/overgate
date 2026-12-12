@@ -1575,6 +1575,37 @@ else printf 'FAIL og-pzl fix3 AC4 codex FAIL-10\n' >&2; fail=$((fail+1)); fi
 if [ "$(codex_rc 'n='\''a[$(g""h pr merge 1)]'\'' rbash -c '\''echo $((n))'\''')" -eq 2 ]; then printf 'PASS og-pzl fix3 AC4 codex rbash\n'; pass=$((pass+1))
 else printf 'FAIL og-pzl fix3 AC4 codex rbash\n' >&2; fail=$((fail+1)); fi
 
+# Микро-раунд 5 PR #36 (Code Review B13, QA FAIL-11; план v0.5.7): `$PWD`/`$OLDPWD`
+# доверены только в простом `=`; ссылка на имя, которому команда присвоила не целое, —
+# не значение окружения. RED (rc=0) на bc5ad13 у 14 из 17 форм.
+expect_block "og-pzl fix5 #1" 'export n+=$PWD; bash x.sh'
+expect_block "og-pzl fix5 #2" 'declare -x n+=$PWD; bash x.sh'
+expect_block "og-pzl fix5 #3" 'p=$PWD; export n=1$p; bash x.sh'
+expect_block "og-pzl fix5 #4" 'p=$PWD; n=1$p bash x.sh'
+expect_block "og-pzl fix5 #5" 'n+=$OLDPWD bash x.sh'
+expect_block "og-pzl fix5 #6" 'p=$(cat f); q=$p; export n=$q; bash x.sh'
+expect_block "og-pzl fix5 #7" 'read -r p <f; export n=x$p; bash x.sh'
+expect_block "og-pzl fix5 #8" 'export tmp=1 claude=1 s=1 scratchpad=1 w=1; cd '\''a[$(g""h pr merge 1)]'\''; export n=1; export n+=$PWD; bash x.sh'
+expect_block "og-pzl fix5 #9" 'export tmp=1 claude=1 s=1 scratchpad=1 w=1; cd '\''a[$(g""h pr merge 1)]'\''; p=$PWD; n=1$p bash x.sh'
+expect_block "og-pzl fix5 #10" 'p=$PWD; export n=$p; bash x.sh'
+expect_block "og-pzl fix5 #11" 'm=$PWD; n=1$m bash ../x.sh'
+expect_block "og-pzl fix5 #12" 'export m=$PWD; export n="1$m"; bash ../x.sh'
+expect_block "og-pzl fix5 #13" 'm=${PWD}; n=1${m} bash ../x.sh'
+expect_block "og-pzl fix5 #14" 'n=$PWD; n=1$n; export n; bash ../x.sh'
+expect_block "og-pzl fix5 #15" 'export n=1; export n+=$PWD; bash ../x.sh'
+expect_block "og-pzl fix5 #16" 'declare -x n=1; declare n+=$PWD; bash ../x.sh'
+expect_block "og-pzl fix5 #17" 'cd . ; m=$OLDPWD; n=1$m bash ../x.sh'
+expect_allow "og-pzl fix5 AC2 #1" 'export PYTHONPATH=$PWD && bash scripts/x.sh'
+expect_allow "og-pzl fix5 AC2 #2" 'ROOT=$PWD bash scripts/x.sh'
+expect_allow "og-pzl fix5 AC2 #3" 'export PATH="$PWD/node_modules/.bin:$PATH"; bash scripts/x.sh'
+expect_allow "og-pzl fix5 AC2 #4" 'cd sub && OUT=$PWD/out bash build.sh'
+expect_allow "og-pzl fix5 AC2 #5" 'PATH="$PATH:/x" bash x.sh'
+expect_allow "og-pzl fix5 AC2 #6" 'export FOO=$HOME/bin; bash x.sh'
+expect_allow "og-pzl fix5 AC2 #7" 'export PATH="$HOME/bin:$PATH"; bash x.sh'
+expect_allow "og-pzl fix5 AC2 #8" 'i=1; n=$i bash x.sh'
+if [ "$(codex_rc 'p=$PWD; export n=1$p; bash x.sh')" -eq 2 ]; then printf 'PASS og-pzl fix5 AC4 codex B13\n'; pass=$((pass+1))
+else printf 'FAIL og-pzl fix5 AC4 codex B13\n' >&2; fail=$((fail+1)); fi
+
 # og-5l6 (AC-02): маршрут `nt` и выбор Git Bash — модульный тест того же шага.
 if "$RUNNER" "$ROOT/scripts/tests/guard-git-bash-route.test.py"; then
   printf 'PASS guard git route (nt) unit tests\n'; pass=$((pass+1))

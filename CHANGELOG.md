@@ -36,7 +36,9 @@
   Fix-раунд 3 (план v0.5.5): `export n=$_`, `$REPLY`, `$BASH_REMATCH`, `$1` и прочие
   переменные, которые ставит сам bash, в правиле A — непроверенное значение; `rbash` —
   интерпретатор. План v0.5.6: `$PWD`/`$OLDPWD` в начале значения доверены
-  (`export PYTHONPATH=$PWD && bash …` — allow), после префикса — нет.
+  (`export PYTHONPATH=$PWD && bash …` — allow), после префикса — нет. План v0.5.7: в `+=`
+  `$PWD` не доверен; ссылка на переменную, которой команда присвоила не целое
+  (`p=$PWD; n=1$p`, `A=foo; B=$A/x bash …`), в правиле A — непроверенное значение.
 - Закрыт fail-open защиты репозитория (og-2te): подстановка разрезала argv `gh`/`git`,
   и merge PR, удаление `main` и push в `main` проходили все хуки
   (`gh api …/heads/main $(echo) -X DELETE`, `gh api -q $(echo .) --method=DELETE "…/$B"`,
