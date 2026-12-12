@@ -40,7 +40,8 @@
   `$PWD` не доверен; ссылка на переменную, которой команда присвоила не целое
   (`p=$PWD; n=1$p`), в правиле A — непроверенное значение. План v0.5.8: происхождение
   verified/pwd/unproven — `A=foo; B=$A/x bash …`, `ROOT=$PWD; OUT=$ROOT/out bash …`,
-  `export A=1; B=$A bash …` снова allow; `p=$PWD; q=$p; n=1$q` — отказ.
+  `export A=1; B=$A bash …` снова allow; `p=$PWD; q=$p; n=1$q` — отказ. План v0.5.9:
+  `PWD=1; cd …; n=1$PWD`, `p=~+; n=1$p` — отказ (`cd` переприсваивает PWD/OLDPWD).
 - Закрыт fail-open защиты репозитория (og-2te): подстановка разрезала argv `gh`/`git`,
   и merge PR, удаление `main` и push в `main` проходили все хуки
   (`gh api …/heads/main $(echo) -X DELETE`, `gh api -q $(echo .) --method=DELETE "…/$B"`,

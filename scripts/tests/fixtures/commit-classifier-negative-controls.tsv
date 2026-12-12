@@ -326,3 +326,24 @@ not-ordinary	p=$PWD; a=(1$p); bash x.sh
 not-ordinary	for i in 1 2; do n=1$p; p=$PWD; done; export n; bash x.sh
 not-ordinary	p=$PWD; sudo n=1$p bash x.sh
 not-ordinary	p=$(cat f); export n=$p; bash x.sh
+# B14 (план v0.5.9): commit-варианты.
+not-ordinary	export tmp=1 claude=1 s=1 scratchpad=1 w=1; PWD=1; cd 'a[$(git commit -m x)]'; export n=1$PWD; bash x.sh
+not-ordinary	export tmp=1 claude=1 s=1 scratchpad=1 w=1; OLDPWD=1; cd 'a[$(git commit -m x)]'; cd /; export n=1$OLDPWD; bash x.sh
+not-ordinary	export tmp=1 claude=1 s=1 scratchpad=1 w=1; export PWD=/x; cd 'a[$(git commit -m x)]'; export n=1$PWD; bash x.sh
+not-ordinary	read PWD <f; cd 'a[$(git commit -m x)]'; export n=1$PWD; bash x.sh
+not-ordinary	printf -v OLDPWD 1; cd 'a[$(git commit -m x)]'; cd /; export n=1$OLDPWD; bash x.sh
+not-ordinary	: ${PWD:=1}; cd 'a[$(git commit -m x)]'; export n=1$PWD; bash x.sh
+not-ordinary	for PWD in 1; do :; done; cd 'a[$(git commit -m x)]'; export n=1$PWD; bash x.sh
+not-ordinary	cd 'a[$(git commit -m x)]'; p=~+; export n=1$p; bash x.sh
+not-ordinary	cd 'a[$(git commit -m x)]'; export n=1:~+; bash x.sh
+not-ordinary	cd 'a[$(git commit -m x)]'; cd /; export n=x~-; bash x.sh
+not-ordinary	cd 'a[$(git commit -m x)]'; export n="'"$PWD; bash x.sh
+not-ordinary	PWD=1; cd -- "$D"; export n=1$PWD; bash x.sh
+not-ordinary	OLDPWD=1; cd -- "$D"; cd /; export n=1$OLDPWD; bash x.sh
+not-ordinary	cd -- "$D"; p=~+; export n=1$p; bash x.sh
+# QA FAIL-12 и AC3 v0.5.9.
+not-ordinary	PWD=x; cd .; n=1$PWD bash ../x.sh
+not-ordinary	export PWD=/; cd .; export n="1$PWD"; bash ../x.sh
+not-ordinary	OLDPWD=x; cd . ; n=1$OLDPWD bash ../x.sh
+not-ordinary	declare PWD=x; cd .; m=$PWD; n=1$m bash ../x.sh
+not-ordinary	export PATH="$PATH:$PWD/bin"; bash x.sh

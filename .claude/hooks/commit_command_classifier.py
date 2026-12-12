@@ -1124,6 +1124,9 @@ class _IndirectAnalysis:
         self.assignments.setdefault(name, []).append(safe)
         if origin is None:
             origin = ORIGIN_VERIFIED if safe else ORIGIN_UNPROVEN
+        if name in ("PWD", "OLDPWD"):
+            # B14 (план v0.5.9): явное присваивание PWD/OLDPWD в любой форме — unproven.
+            origin = ORIGIN_UNPROVEN
         self.origins.setdefault(name, []).append(origin)
 
     def assign_value(self, name: str, safe: bool, value: str, append: bool, reason: str) -> None:
@@ -1413,23 +1416,19 @@ def _check_parameter_body(body: str, analysis: _IndirectAnalysis) -> None:
         analysis.assign_value(name, False, default, False, f"${{{name}:=…}}")
 
 
-def _value_verified(value: str, analysis: _IndirectAnalysis, append: bool = False) -> bool:
-    """Правило A: значение не `unproven` (см. `_value_origin`)."""
-
-    return _value_origin(value, analysis, append) != ORIGIN_UNPROVEN
-
-
 def _reference_origin(
     name: str, analysis: _IndirectAnalysis, own: "Tuple[str, int] | None" = None,
 ) -> str:
-    """Происхождение значения `$NAME` в точке ссылки (план v0.5.8)."""
+    """Происхождение значения `$NAME` в точке ссылки (план v0.5.8–v0.5.9)."""
 
     known = analysis.origin(name, own[1] if own is not None and own[0] == name else None)
+    if name in ("PWD", "OLDPWD"):
+        # B14 (план v0.5.9): `cd` неявно переприсваивает PWD/OLDPWD каталогом с любым
+        # именем — не ниже pwd, что бы команда ни присвоила явно.
+        return max(known or ORIGIN_PWD, ORIGIN_PWD, key=_ORIGIN_RANK.__getitem__)
     if known is not None:
         # B13: NAME присвоен этой командой (или внешней) — его статус, не окружение.
         return known
-    if name in ("PWD", "OLDPWD"):
-        return ORIGIN_PWD
     # FAIL-10 (план v0.5.5): переменные, которые bash и builtins ставят сами
     # (`$_`, REPLY, BASH_REMATCH, …), — источник вне таблицы присваиваний.
     if _bash_assigned_variable(name):
@@ -1441,16 +1440,17 @@ def _value_origin(
     value: str, analysis: _IndirectAnalysis, append: bool = False,
     own: "Tuple[str, int] | None" = None,
 ) -> str:
-    """Происхождение значения присваивания для правила A (план v0.5.8).
+    """Происхождение значения присваивания для правила A (план v0.5.8–v0.5.9).
 
     - verified: целое или литерал без подстановок и glob; ссылки `$NAME`/`${NAME}` только
       на verified и окружение (`A=foo`, `PATH="$PATH:/x"`, `FOO=$HOME/bin`);
-    - pwd: простое `=`, значение начинается (после кавычек) со ссылки на `$PWD`/`$OLDPWD`
-      или на pwd-переменную, остальное — verified. Это абсолютный путь с ведущим `/`:
-      арифметика падает на синтаксисе раньше индекса из имени каталога (живой bash);
-    - unproven: остальное. pwd-ссылка после префикса (`1$PWD`) или в `+=` — unproven:
-      путь делится по компонентам, и индекс вычисляется (B13, FAIL-11).
+    - pwd: простое `=`, значение начинается ровно со ссылки на `$PWD`/`$OLDPWD` (или
+      `~+`/`~-`) либо на pwd-переменную, остальное — verified. Это абсолютный путь с
+      ведущим `/`: арифметика падает на синтаксисе раньше индекса из имени каталога;
+    - unproven: остальное. pwd-ссылка после любого символа (`1$PWD`, `1:~+`) или в `+=` —
+      unproven: путь делится по компонентам, и индекс вычисляется (B13, FAIL-11).
 
+    Значение — слово после снятия кавычек: символ кавычки в нём — данные.
     Вызывать до записи присваивания в таблицу: ссылка видит значение до него.
     """
 
@@ -1460,19 +1460,22 @@ def _value_origin(
 
     def reference(match: "re.Match[str]") -> str:
         nonlocal result
-        name = match.group(1) or match.group(2)
+        tilde = match.group(3)
+        name = match.group(1) or match.group(2) or (
+            None if tilde is None else ("PWD" if tilde == "~+" else "OLDPWD")
+        )
         if name is None:
             return ""  # `$#`, `$?` — целые
         origin = _reference_origin(name, analysis, own)
         if origin == ORIGIN_VERIFIED:
             return ""
-        if origin == ORIGIN_PWD and not append and not value[: match.start()].strip("\"'"):
+        if origin == ORIGIN_PWD and not append and match.start() == 0:
             result = ORIGIN_PWD
             return ""
-        return match.group(0)  # остаётся `$` — значение unproven
+        return "$"  # остаётся `$` — значение unproven
 
     literal = re.sub(
-        r"\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\}|[#?]|\{[#?]\})",
+        r"\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\}|[#?]|\{[#?]\})|(~[+-])",
         reference, value,
     )
     if set(literal) & _UNVERIFIED_VALUE_CHARS:

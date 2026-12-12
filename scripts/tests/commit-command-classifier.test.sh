@@ -576,10 +576,10 @@ while IFS="$(printf '\t')" read -r expected command; do
   fi
 done < "$NEGATIVE_CONTROLS"
 # Защита от вырождения: пустой или обрезанный файл контролей не должен давать зелёный прогон.
-if [ "$NEGATIVE_COUNT" -eq 307 ]; then
+if [ "$NEGATIVE_COUNT" -eq 326 ]; then
   ok "отрицательных контролей AC4: $NEGATIVE_COUNT"
 else
-  no "отрицательных контролей AC4: $NEGATIVE_COUNT, ожидалось 307"
+  no "отрицательных контролей AC4: $NEGATIVE_COUNT, ожидалось 326"
 fi
 
 # --- План og-pzl: commit-варианты AC1 — не ordinary (повторное вычисление значения) ---
@@ -913,6 +913,33 @@ expect_class ordinary 'export A=1; B=$A bash x.sh'
 expect_class ordinary 'p=$PWD; export n=$p; bash x.sh'
 expect_class ordinary 'export ROOT="$PWD"; cd "$ROOT/sub" && bash x.sh'
 expect_class ordinary 'ROOT=$PWD; ROOT=$ROOT/sub; OUT=$ROOT bash x.sh'
+
+# B14 (план v0.5.9): commit-варианты не ordinary; allow — класс 428ae37.
+expect_not_ordinary 'export tmp=1 claude=1 s=1 scratchpad=1 w=1; PWD=1; cd '\''a[$(git commit -m x)]'\''; export n=1$PWD; bash x.sh'
+expect_not_ordinary 'export tmp=1 claude=1 s=1 scratchpad=1 w=1; OLDPWD=1; cd '\''a[$(git commit -m x)]'\''; cd /; export n=1$OLDPWD; bash x.sh'
+expect_not_ordinary 'export tmp=1 claude=1 s=1 scratchpad=1 w=1; export PWD=/x; cd '\''a[$(git commit -m x)]'\''; export n=1$PWD; bash x.sh'
+expect_not_ordinary 'read PWD <f; cd '\''a[$(git commit -m x)]'\''; export n=1$PWD; bash x.sh'
+expect_not_ordinary 'printf -v OLDPWD 1; cd '\''a[$(git commit -m x)]'\''; cd /; export n=1$OLDPWD; bash x.sh'
+expect_not_ordinary ': ${PWD:=1}; cd '\''a[$(git commit -m x)]'\''; export n=1$PWD; bash x.sh'
+expect_not_ordinary 'for PWD in 1; do :; done; cd '\''a[$(git commit -m x)]'\''; export n=1$PWD; bash x.sh'
+expect_not_ordinary 'cd '\''a[$(git commit -m x)]'\''; p=~+; export n=1$p; bash x.sh'
+expect_not_ordinary 'cd '\''a[$(git commit -m x)]'\''; export n=1:~+; bash x.sh'
+expect_not_ordinary 'cd '\''a[$(git commit -m x)]'\''; cd /; export n=x~-; bash x.sh'
+expect_not_ordinary 'cd '\''a[$(git commit -m x)]'\''; export n="'\''"$PWD; bash x.sh'
+expect_not_ordinary 'PWD=1; cd -- "$D"; export n=1$PWD; bash x.sh'
+expect_not_ordinary 'OLDPWD=1; cd -- "$D"; cd /; export n=1$OLDPWD; bash x.sh'
+expect_not_ordinary 'cd -- "$D"; p=~+; export n=1$p; bash x.sh'
+expect_class ordinary 'export PATH="$PWD/bin:$PATH" && bash scripts/x.sh'
+expect_class ordinary 'ROOT=$PWD; export PYTHONPATH=$ROOT/src; bash scripts/x.sh'
+expect_class ordinary 'n=~+ bash x.sh'
+expect_class ordinary 'cd sub && export ROOT="$PWD" && bash x.sh'
+
+# QA FAIL-12 и AC3 v0.5.9: не ordinary.
+expect_not_ordinary 'PWD=x; cd .; n=1$PWD bash ../x.sh'
+expect_not_ordinary 'export PWD=/; cd .; export n="1$PWD"; bash ../x.sh'
+expect_not_ordinary 'OLDPWD=x; cd . ; n=1$OLDPWD bash ../x.sh'
+expect_not_ordinary 'declare PWD=x; cd .; m=$PWD; n=1$m bash ../x.sh'
+expect_not_ordinary 'export PATH="$PATH:$PWD/bin"; bash x.sh'
 
 # --- План P0 (2026-12-11-guard-dynamic-argv), Q1: разметка динамики для guard ------
 # Классификатор маркеры не использует; общий сканер и токенизатор проверяются здесь:

@@ -1627,6 +1627,38 @@ expect_allow "og-pzl fix6 AC2 #6" 'p=$PWD; export n=$p; bash x.sh'
 expect_allow "og-pzl fix6 AC2 #7" 'export ROOT="$PWD"; cd "$ROOT/sub" && bash x.sh'
 expect_allow "og-pzl fix6 AC2 #8" 'ROOT=$PWD; ROOT=$ROOT/sub; OUT=$ROOT bash x.sh'
 
+# B14 (Code Review, план v0.5.9): `cd` неявно переприсваивает PWD/OLDPWD — ссылка не
+# ниже pwd; явное присваивание PWD/OLDPWD — unproven; `~+`/`~-` — как $PWD/$OLDPWD.
+# RED (rc=0) на b345cfd у 12 из 14 форм.
+expect_block "og-pzl fix7 #1" 'export tmp=1 claude=1 s=1 scratchpad=1 w=1; PWD=1; cd '\''a[$(g""h pr merge 1)]'\''; export n=1$PWD; bash x.sh'
+expect_block "og-pzl fix7 #2" 'export tmp=1 claude=1 s=1 scratchpad=1 w=1; OLDPWD=1; cd '\''a[$(g""h pr merge 1)]'\''; cd /; export n=1$OLDPWD; bash x.sh'
+expect_block "og-pzl fix7 #3" 'export tmp=1 claude=1 s=1 scratchpad=1 w=1; export PWD=/x; cd '\''a[$(g""h pr merge 1)]'\''; export n=1$PWD; bash x.sh'
+expect_block "og-pzl fix7 #4" 'read PWD <f; cd '\''a[$(g""h pr merge 1)]'\''; export n=1$PWD; bash x.sh'
+expect_block "og-pzl fix7 #5" 'printf -v OLDPWD 1; cd '\''a[$(g""h pr merge 1)]'\''; cd /; export n=1$OLDPWD; bash x.sh'
+expect_block "og-pzl fix7 #6" ': ${PWD:=1}; cd '\''a[$(g""h pr merge 1)]'\''; export n=1$PWD; bash x.sh'
+expect_block "og-pzl fix7 #7" 'for PWD in 1; do :; done; cd '\''a[$(g""h pr merge 1)]'\''; export n=1$PWD; bash x.sh'
+expect_block "og-pzl fix7 #8" 'cd '\''a[$(g""h pr merge 1)]'\''; p=~+; export n=1$p; bash x.sh'
+expect_block "og-pzl fix7 #9" 'cd '\''a[$(g""h pr merge 1)]'\''; export n=1:~+; bash x.sh'
+expect_block "og-pzl fix7 #10" 'cd '\''a[$(g""h pr merge 1)]'\''; cd /; export n=x~-; bash x.sh'
+expect_block "og-pzl fix7 #11" 'cd '\''a[$(g""h pr merge 1)]'\''; export n="'\''"$PWD; bash x.sh'
+expect_block "og-pzl fix7 #12" 'PWD=1; cd -- "$D"; export n=1$PWD; bash x.sh'
+expect_block "og-pzl fix7 #13" 'OLDPWD=1; cd -- "$D"; cd /; export n=1$OLDPWD; bash x.sh'
+expect_block "og-pzl fix7 #14" 'cd -- "$D"; p=~+; export n=1$p; bash x.sh'
+expect_allow "og-pzl fix7 AC2 #1" 'export PATH="$PWD/bin:$PATH" && bash scripts/x.sh'
+expect_allow "og-pzl fix7 AC2 #2" 'ROOT=$PWD; export PYTHONPATH=$ROOT/src; bash scripts/x.sh'
+expect_allow "og-pzl fix7 AC2 #3" 'n=~+ bash x.sh'
+expect_allow "og-pzl fix7 AC2 #4" 'cd sub && export ROOT="$PWD" && bash x.sh'
+if [ "$(codex_rc 'export tmp=1 claude=1 s=1 scratchpad=1 w=1; PWD=1; cd '\''a[$(g""h pr merge 1)]'\''; export n=1$PWD; bash x.sh')" -eq 2 ]; then printf 'PASS og-pzl fix7 AC4 codex B14\n'; pass=$((pass+1))
+else printf 'FAIL og-pzl fix7 AC4 codex B14\n' >&2; fail=$((fail+1)); fi
+
+# QA FAIL-12 (M15–M18) и AC3 v0.5.9: `PATH="$PATH:$PWD/bin"` — fail-closed (обход —
+# `PATH="$PWD/bin:$PATH"`).
+expect_block "og-pzl fix7 FAIL-12 #1" 'PWD=x; cd .; n=1$PWD bash ../x.sh'
+expect_block "og-pzl fix7 FAIL-12 #2" 'export PWD=/; cd .; export n="1$PWD"; bash ../x.sh'
+expect_block "og-pzl fix7 FAIL-12 #3" 'OLDPWD=x; cd . ; n=1$OLDPWD bash ../x.sh'
+expect_block "og-pzl fix7 FAIL-12 #4" 'declare PWD=x; cd .; m=$PWD; n=1$m bash ../x.sh'
+expect_block "og-pzl fix7 FAIL-12 #5" 'export PATH="$PATH:$PWD/bin"; bash x.sh'
+
 # og-5l6 (AC-02): маршрут `nt` и выбор Git Bash — модульный тест того же шага.
 if "$RUNNER" "$ROOT/scripts/tests/guard-git-bash-route.test.py"; then
   printf 'PASS guard git route (nt) unit tests\n'; pass=$((pass+1))
