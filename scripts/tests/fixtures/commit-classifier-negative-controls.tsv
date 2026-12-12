@@ -354,3 +354,16 @@ not-ordinary	cd 'a[$(git commit -m x)]'; p=~-0; n=1$p bash x.sh
 not-ordinary	cd 'a[$(git commit -m x)]'; p=~+0; n=1$p bash x.sh
 not-ordinary	cd 'a[$(git commit -m x)]'; n=1:~0 bash x.sh
 not-ordinary	cd -- "$D"; p=~0; export n=1$p; bash x.sh
+# B16 (план v0.5.11): commit-варианты.
+not-ordinary	cd 'a[$(git commit -m x)]'; HOME=$PWD; p=~; export n=1$p; bash x.sh
+not-ordinary	cd 'a[$(git commit -m x)]'; export HOME=$PWD; p=~/; export n=1$p; bash x.sh
+not-ordinary	cd 'a[$(git commit -m x)]'; HOME=$PWD; cd; export n=1$PWD; bash x.sh
+not-ordinary	cd 'a[$(git commit -m x)]'; HOME=$PWD; export n=x:~; bash x.sh
+not-ordinary	cd 'a[$(git commit -m x)]'; HOME=$PWD; for p in ~; do export n=1$p; done; bash x.sh
+not-ordinary	cd 'a[$(git commit -m x)]'; HOME=$PWD; : ${p:=~}; export n=1$p; bash x.sh
+not-ordinary	PWD=x; cd /; export n=$OLDPWD; bash x.sh
+not-ordinary	OLDPWD=x; cd -; export n=$PWD; bash x.sh
+not-ordinary	CDPATH=$(cat f); cd sub; export n=$PWD; bash x.sh
+not-ordinary	DIRSTACK[0]=x; export n=~0; bash x.sh
+not-ordinary	cd -- "$D"; HOME=$PWD; p=~; export n=1$p; bash x.sh
+not-ordinary	cd -- "$D"; export HOME=$PWD; p=~/; export n=1$p; bash x.sh

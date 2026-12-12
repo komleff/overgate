@@ -576,10 +576,10 @@ while IFS="$(printf '\t')" read -r expected command; do
   fi
 done < "$NEGATIVE_CONTROLS"
 # Защита от вырождения: пустой или обрезанный файл контролей не должен давать зелёный прогон.
-if [ "$NEGATIVE_COUNT" -eq 332 ]; then
+if [ "$NEGATIVE_COUNT" -eq 344 ]; then
   ok "отрицательных контролей AC4: $NEGATIVE_COUNT"
 else
-  no "отрицательных контролей AC4: $NEGATIVE_COUNT, ожидалось 332"
+  no "отрицательных контролей AC4: $NEGATIVE_COUNT, ожидалось 344"
 fi
 
 # --- План og-pzl: commit-варианты AC1 — не ordinary (повторное вычисление значения) ---
@@ -951,6 +951,29 @@ expect_not_ordinary 'cd -- "$D"; p=~0; export n=1$p; bash x.sh'
 expect_class ordinary 'n=~0 bash x.sh'
 expect_class ordinary 'n=~ bash x.sh'
 expect_class ordinary 'n=~/bin bash x.sh'
+expect_class ordinary 'export P=~root/bin; bash x.sh'
+
+# B16 (план v0.5.11): commit-варианты не ordinary; allow — класс 428ae37.
+expect_not_ordinary 'cd '\''a[$(git commit -m x)]'\''; HOME=$PWD; p=~; export n=1$p; bash x.sh'
+expect_not_ordinary 'cd '\''a[$(git commit -m x)]'\''; export HOME=$PWD; p=~/; export n=1$p; bash x.sh'
+expect_not_ordinary 'cd '\''a[$(git commit -m x)]'\''; HOME=$PWD; cd; export n=1$PWD; bash x.sh'
+expect_not_ordinary 'cd '\''a[$(git commit -m x)]'\''; HOME=$PWD; export n=x:~; bash x.sh'
+expect_not_ordinary 'cd '\''a[$(git commit -m x)]'\''; HOME=$PWD; for p in ~; do export n=1$p; done; bash x.sh'
+expect_not_ordinary 'cd '\''a[$(git commit -m x)]'\''; HOME=$PWD; : ${p:=~}; export n=1$p; bash x.sh'
+expect_not_ordinary 'PWD=x; cd /; export n=$OLDPWD; bash x.sh'
+expect_not_ordinary 'OLDPWD=x; cd -; export n=$PWD; bash x.sh'
+expect_not_ordinary 'CDPATH=$(cat f); cd sub; export n=$PWD; bash x.sh'
+expect_not_ordinary 'DIRSTACK[0]=x; export n=~0; bash x.sh'
+expect_not_ordinary 'cd -- "$D"; HOME=$PWD; p=~; export n=1$p; bash x.sh'
+expect_not_ordinary 'cd -- "$D"; export HOME=$PWD; p=~/; export n=1$p; bash x.sh'
+expect_class ordinary 'export ROOT=~/work && bash scripts/x.sh'
+expect_class ordinary 'n=~ bash x.sh'
+expect_class ordinary 'PATH=~/bin:$PATH bash x.sh'
+expect_class ordinary 'export ROOT=~0 && bash scripts/x.sh'
+expect_class ordinary 'export ROOT=~ && bash scripts/x.sh'
+expect_class ordinary 'cd; export ROOT=$PWD; bash x.sh'
+expect_class ordinary 'cd -; export ROOT=$PWD; bash x.sh'
+expect_class ordinary 'HOME=/tmp/h; export P=~/bin; bash x.sh'
 expect_class ordinary 'export P=~root/bin; bash x.sh'
 
 # --- План P0 (2026-12-11-guard-dynamic-argv), Q1: разметка динамики для guard ------

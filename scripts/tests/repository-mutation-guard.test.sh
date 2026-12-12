@@ -1672,6 +1672,32 @@ expect_allow "og-pzl fix8 AC2 #2" 'n=~ bash x.sh'
 expect_allow "og-pzl fix8 AC2 #3" 'n=~/bin bash x.sh'
 expect_allow "og-pzl fix8 AC2 #4" 'export P=~root/bin; bash x.sh'
 
+# B16 (Code Review, план v0.5.11): неявные ссылки без `$` — тильда (`~`, `~/…` —
+# HOME), `cd` (PWD ← HOME/OLDPWD/CDPATH, OLDPWD ← PWD), DIRSTACK для `~N`.
+expect_block "og-pzl fix9 #1" 'cd '\''a[$(g""h pr merge 1)]'\''; HOME=$PWD; p=~; export n=1$p; bash x.sh'
+expect_block "og-pzl fix9 #2" 'cd '\''a[$(g""h pr merge 1)]'\''; export HOME=$PWD; p=~/; export n=1$p; bash x.sh'
+expect_block "og-pzl fix9 #3" 'cd '\''a[$(g""h pr merge 1)]'\''; HOME=$PWD; cd; export n=1$PWD; bash x.sh'
+expect_block "og-pzl fix9 #4" 'cd '\''a[$(g""h pr merge 1)]'\''; HOME=$PWD; export n=x:~; bash x.sh'
+expect_block "og-pzl fix9 #5" 'cd '\''a[$(g""h pr merge 1)]'\''; HOME=$PWD; for p in ~; do export n=1$p; done; bash x.sh'
+expect_block "og-pzl fix9 #6" 'cd '\''a[$(g""h pr merge 1)]'\''; HOME=$PWD; : ${p:=~}; export n=1$p; bash x.sh'
+expect_block "og-pzl fix9 #7" 'PWD=x; cd /; export n=$OLDPWD; bash x.sh'
+expect_block "og-pzl fix9 #8" 'OLDPWD=x; cd -; export n=$PWD; bash x.sh'
+expect_block "og-pzl fix9 #9" 'CDPATH=$(cat f); cd sub; export n=$PWD; bash x.sh'
+expect_block "og-pzl fix9 #10" 'DIRSTACK[0]=x; export n=~0; bash x.sh'
+expect_block "og-pzl fix9 #11" 'cd -- "$D"; HOME=$PWD; p=~; export n=1$p; bash x.sh'
+expect_block "og-pzl fix9 #12" 'cd -- "$D"; export HOME=$PWD; p=~/; export n=1$p; bash x.sh'
+expect_allow "og-pzl fix9 AC2 #1" 'export ROOT=~/work && bash scripts/x.sh'
+expect_allow "og-pzl fix9 AC2 #2" 'n=~ bash x.sh'
+expect_allow "og-pzl fix9 AC2 #3" 'PATH=~/bin:$PATH bash x.sh'
+expect_allow "og-pzl fix9 AC2 #4" 'export ROOT=~0 && bash scripts/x.sh'
+expect_allow "og-pzl fix9 AC2 #5" 'export ROOT=~ && bash scripts/x.sh'
+expect_allow "og-pzl fix9 AC2 #6" 'cd; export ROOT=$PWD; bash x.sh'
+expect_allow "og-pzl fix9 AC2 #7" 'cd -; export ROOT=$PWD; bash x.sh'
+expect_allow "og-pzl fix9 AC2 #8" 'HOME=/tmp/h; export P=~/bin; bash x.sh'
+expect_allow "og-pzl fix9 AC2 #9" 'export P=~root/bin; bash x.sh'
+if [ "$(codex_rc 'cd '\''a[$(g""h pr merge 1)]'\''; HOME=$PWD; p=~; export n=1$p; bash x.sh')" -eq 2 ]; then printf 'PASS og-pzl fix9 AC4 codex B16\n'; pass=$((pass+1))
+else printf 'FAIL og-pzl fix9 AC4 codex B16\n' >&2; fail=$((fail+1)); fi
+
 # og-5l6 (AC-02): маршрут `nt` и выбор Git Bash — модульный тест того же шага.
 if "$RUNNER" "$ROOT/scripts/tests/guard-git-bash-route.test.py"; then
   printf 'PASS guard git route (nt) unit tests\n'; pass=$((pass+1))

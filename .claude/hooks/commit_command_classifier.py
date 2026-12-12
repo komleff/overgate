@@ -1019,6 +1019,8 @@ ORIGIN_VERIFIED = "verified"
 ORIGIN_PWD = "pwd"
 ORIGIN_UNPROVEN = "unproven"
 _ORIGIN_RANK = {ORIGIN_VERIFIED: 0, ORIGIN_PWD: 1, ORIGIN_UNPROVEN: 2}
+# Переменные-каталоги: `cd`/`pushd`/`popd` переприсваивают их каталогом с любым именем.
+_DIRECTORY_VARIABLES = frozenset({"PWD", "OLDPWD", "DIRSTACK"})
 _NAME_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _INTEGER_LITERAL = re.compile(r"[+-]?[0-9]+")
 _ARITHMETIC_OPERATOR_CHARS = set("+-*/%<>=!&|^~?:,() \t\n")
@@ -1098,6 +1100,7 @@ class _IndirectAnalysis:
         self.origins: dict = {}  # имя → список происхождений (правило A, план v0.5.8)
         self.value_records: List[Tuple[str, int, str, bool, str]] = []
         self.value_checks: List[Tuple[str, bool, str]] = []
+        self.implicit: dict = {}  # имя → источники неявного присваивания (v0.5.11)
         self.int_variables: set = set()
         self.int_assignments: List[Tuple[str, str, bool]] = []  # (имя, значение, +=)
         self.sinks: List[str] = []
@@ -1124,8 +1127,9 @@ class _IndirectAnalysis:
         self.assignments.setdefault(name, []).append(safe)
         if origin is None:
             origin = ORIGIN_VERIFIED if safe else ORIGIN_UNPROVEN
-        if name in ("PWD", "OLDPWD"):
-            # B14 (план v0.5.9): явное присваивание PWD/OLDPWD в любой форме — unproven.
+        if name in _DIRECTORY_VARIABLES:
+            # B14 (план v0.5.9): явное присваивание PWD/OLDPWD (и DIRSTACK, источника
+            # `~N`, v0.5.11) в любой форме — unproven.
             origin = ORIGIN_UNPROVEN
         self.origins.setdefault(name, []).append(origin)
 
@@ -1178,6 +1182,19 @@ class _IndirectAnalysis:
         if self.global_doubt or not all(self.assignments.get(name, [])):
             return False
         return self.parent is None or self.parent.safe_variable(name)
+
+    def add_implicit(self, name: str, source: str) -> None:
+        """Неявное присваивание NAME из значения SOURCE (`cd`: PWD ← HOME, v0.5.11)."""
+
+        self.implicit.setdefault(name, set()).add(source)
+
+    def implicit_sources(self, name: str) -> set:
+        sources = set(self.implicit.get(name, set()))
+        if name == "DIRSTACK":
+            sources.add("PWD")  # `~0`/`~+0` — вершина стека, это PWD
+        if self.parent is not None:
+            sources |= self.parent.implicit_sources(name)
+        return sources
 
     def origin(self, name: str, skip: int | None = None) -> str | None:
         """Худшее происхождение присваиваний NAME в команде и во внешней (B13, v0.5.8);
@@ -1418,17 +1435,28 @@ def _check_parameter_body(body: str, analysis: _IndirectAnalysis) -> None:
 
 def _reference_origin(
     name: str, analysis: _IndirectAnalysis, own: "Tuple[str, int] | None" = None,
+    visited: "frozenset | None" = None,
 ) -> str:
-    """Происхождение значения `$NAME` в точке ссылки (план v0.5.8–v0.5.9)."""
+    """Происхождение значения `$NAME` или неявной ссылки на NAME (план v0.5.8–v0.5.11).
 
+    Неявные ссылки (план v0.5.11): `~`/`~/…` — HOME; `~+`, `~-`, `~N` — PWD, OLDPWD,
+    DIRSTACK; `cd` переприсваивает PWD (из HOME, OLDPWD, CDPATH) и OLDPWD (из PWD).
+    Источник неявного присваивания даёт происхождение так же, как явное `$NAME`.
+    """
+
+    visited = (visited or frozenset()) | {name}
     known = analysis.origin(name, own[1] if own is not None and own[0] == name else None)
-    if name in ("PWD", "OLDPWD"):
-        # B14 (план v0.5.9): `cd` неявно переприсваивает PWD/OLDPWD каталогом с любым
+    origins = [] if known is None else [known]
+    for source in analysis.implicit_sources(name):
+        if source not in visited:
+            origins.append(_reference_origin(source, analysis, own, visited))
+    if name in _DIRECTORY_VARIABLES:
+        # B14 (план v0.5.9): `cd`/`pushd` неявно переприсваивают каталогом с любым
         # именем — не ниже pwd, что бы команда ни присвоила явно.
-        return max(known or ORIGIN_PWD, ORIGIN_PWD, key=_ORIGIN_RANK.__getitem__)
-    if known is not None:
+        origins.append(ORIGIN_PWD)
+    if origins:
         # B13: NAME присвоен этой командой (или внешней) — его статус, не окружение.
-        return known
+        return max(origins, key=_ORIGIN_RANK.__getitem__)
     # FAIL-10 (план v0.5.5): переменные, которые bash и builtins ставят сами
     # (`$_`, REPLY, BASH_REMATCH, …), — источник вне таблицы присваиваний.
     if _bash_assigned_variable(name):
@@ -1436,17 +1464,38 @@ def _reference_origin(
     return ORIGIN_VERIFIED  # значение окружения — доверенная база
 
 
+# Тильда в значении присваивания (план v0.5.11). `~+`, `~-` и стек `~N`/`~±N` — в любом
+# месте (строже bash); голая `~` — HOME там, где bash её раскрывает: в начале значения и
+# после `:`, перед `/`, `:` или концом. `~user` — константа (passwd).
+_VALUE_REFERENCE = re.compile(
+    r"\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\}|[#?]|\{[#?]\})"
+    r"|(~[+-]?[0-9]+|~[+-])"
+    r"|(?:^|(?<=:))(~)(?=[/:]|$)"
+)
+
+
+def _tilde_variable(tilde: str) -> str:
+    if tilde == "~+":
+        return "PWD"
+    if tilde == "~-":
+        return "OLDPWD"
+    if tilde == "~":
+        return "HOME"
+    return "DIRSTACK"  # `~N`, `~+N`, `~-N` (B15)
+
+
 def _value_origin(
     value: str, analysis: _IndirectAnalysis, append: bool = False,
     own: "Tuple[str, int] | None" = None,
 ) -> str:
-    """Происхождение значения присваивания для правила A (план v0.5.8–v0.5.9).
+    """Происхождение значения присваивания для правила A (план v0.5.8–v0.5.11).
 
-    - verified: целое или литерал без подстановок и glob; ссылки `$NAME`/`${NAME}` только
-      на verified и окружение (`A=foo`, `PATH="$PATH:/x"`, `FOO=$HOME/bin`);
-    - pwd: простое `=`, значение начинается ровно со ссылки на `$PWD`/`$OLDPWD` (или
-      `~+`/`~-`/`~N`/`~±N`) либо на pwd-переменную, остальное — verified. Это абсолютный путь с
-      ведущим `/`: арифметика падает на синтаксисе раньше индекса из имени каталога;
+    - verified: целое или литерал без подстановок и glob; ссылки `$NAME`/`${NAME}` и
+      неявные (тильда) только на verified и окружение (`A=foo`, `PATH="$PATH:/x"`,
+      `FOO=$HOME/bin`, `PATH=~/bin:$PATH`);
+    - pwd: простое `=`, значение начинается ровно с pwd-ссылки (`$PWD`, `$OLDPWD`, `~+`,
+      `~-`, `~N`, `~` при pwd-HOME, pwd-переменная), остальное — verified. Это абсолютный
+      путь с ведущим `/`: арифметика падает на синтаксисе раньше индекса из имени каталога;
     - unproven: остальное. pwd-ссылка после любого символа (`1$PWD`, `1:~+`) или в `+=` —
       unproven: путь делится по компонентам, и индекс вычисляется (B13, FAIL-11).
 
@@ -1460,12 +1509,8 @@ def _value_origin(
 
     def reference(match: "re.Match[str]") -> str:
         nonlocal result
-        tilde = match.group(3)
-        name = match.group(1) or match.group(2) or (
-            # `~-` — OLDPWD; `~+`, `~N`, `~+N`, `~-N` — PWD и стек каталогов (B15,
-            # план v0.5.10): все — каталоги с любым именем, происхождение не ниже pwd.
-            None if tilde is None else ("OLDPWD" if tilde == "~-" else "PWD")
-        )
+        tilde = match.group(3) or match.group(4)
+        name = match.group(1) or match.group(2) or (None if tilde is None else _tilde_variable(tilde))
         if name is None:
             return ""  # `$#`, `$?` — целые
         origin = _reference_origin(name, analysis, own)
@@ -1476,10 +1521,7 @@ def _value_origin(
             return ""
         return "$"  # остаётся `$` — значение unproven
 
-    literal = re.sub(
-        r"\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\}|[#?]|\{[#?]\})|(~[+-]?[0-9]+|~[+-])",
-        reference, value,
-    )
+    literal = _VALUE_REFERENCE.sub(reference, value)
     if set(literal) & _UNVERIFIED_VALUE_CHARS:
         return ORIGIN_UNPROVEN
     return result
@@ -1789,6 +1831,8 @@ def _scan_simple_segment(words: List[str], analysis: _IndirectAnalysis) -> None:
         analysis.mark_unverified("BASH_REMATCH")
     if head in ("read", "mapfile", "readarray", "getopts"):
         analysis.mark_unverified(head)
+    if head in ("cd", "pushd", "popd"):
+        _scan_directory_change(head, arguments, analysis)
     if head in (".", "source"):
         analysis.interpreter.append(head)
         for word in arguments:
@@ -1827,6 +1871,28 @@ def _scan_simple_segment(words: List[str], analysis: _IndirectAnalysis) -> None:
         for position, word in enumerate(arguments):
             if word == "-v" and position + 1 < len(arguments):
                 _builtin_name_argument(arguments[position + 1], analysis)
+
+
+def _scan_directory_change(head: str, arguments: List[str], analysis: _IndirectAnalysis) -> None:
+    """Неявные присваивания смены каталога (план v0.5.11): OLDPWD ← PWD всегда;
+    `cd` без аргумента и `cd ~…` — PWD ← HOME, `cd -` — PWD ← OLDPWD, относительный
+    путь — PWD ← CDPATH; `pushd`/`popd` — PWD ← DIRSTACK."""
+
+    analysis.add_implicit("OLDPWD", "PWD")
+    if head != "cd":
+        analysis.add_implicit("PWD", "DIRSTACK")
+        analysis.add_implicit("DIRSTACK", "PWD")
+        return
+    operands = [word for word in arguments if not (word.startswith("-") and word != "-")]
+    if operands[:1] == ["--"]:
+        operands = operands[1:]
+    target = operands[0] if operands else None
+    if target is None or target == "~" or target.startswith("~/"):
+        analysis.add_implicit("PWD", "HOME")
+    elif target == "-":
+        analysis.add_implicit("PWD", "OLDPWD")
+    elif not target.startswith("/"):
+        analysis.add_implicit("PWD", "CDPATH")
 
 
 def _scan_for(arguments: List[str], analysis: _IndirectAnalysis) -> None:
