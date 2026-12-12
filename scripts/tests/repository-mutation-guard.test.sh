@@ -1138,6 +1138,21 @@ w_allow "CR35 B7 gh pr view >/dev/null" 'gh pr view 5 >/dev/null'
 w_allow "CR35 B7 git status >/dev/null" 'git status >/dev/null'
 w_allow "CR35 B7 gh api jq > out.json" 'gh api repos/o/r/pulls --jq .x > out.json'
 
+# QA PR #35 на 3211c79, FAIL-4 (RED rc=0 на 3211c79): here-string `<<<` — перенаправление,
+# а не начало here-doc; guard снимает его, как прочие операторы.
+m_block "QA35 F4 git <<<x push on main" 'git <<<x push'
+m_block "QA35 F4 git <<< x push on main" 'git <<< x push'
+m_block "QA35 F4 git <<<'x' push on main" "git <<<'x' push"
+m_block "QA35 F4 git 0<<<x push on main" 'git 0<<<x push'
+m_block "QA35 F4 git <<<x push origin HEAD on main" 'git <<<x push origin HEAD'
+m_block "QA35 F4 git <<<\"\$X\" push on main" 'git <<<"$X" push'
+w_block "QA35 F4 git <<<x push HEAD:main" 'git <<<x push origin HEAD:main' "$PUSH_PROTECTED"
+w_block "QA35 F4 git <<<x push main" 'git <<<x push origin main' "$PUSH_PROTECTED"
+w_block "QA35 F4 gh pr <<<x merge" 'gh pr <<<x merge 5' "gh pr merge"
+w_allow "QA35 F4 cat here-string" 'cat <<<x'
+w_allow "QA35 F4 grep here-string variable" 'grep a <<<"$s"'
+w_allow "QA35 F4 commit message from here-string" 'git commit -F - <<<"msg"'
+
 # AC2: allow (B3: HEAD/@ — в репозитории на рабочей ветке).
 w_allow "AC2 literal branch" 'git push -u origin feature/x'
 w_allow "AC2 HEAD on working branch" 'git push origin HEAD'

@@ -2333,7 +2333,12 @@ def _segments(
 ) -> Iterable[tuple[Sequence[str], Sequence | None, Sequence | None]]:
     command = parser._splice_line_continuations(command)
     arithmetic_blanked = parser._blank_ranges(command, parser._arithmetic_spans(command))
-    heredocs, uncertain_heredoc = parser._heredoc_spans(arithmetic_blanked)
+    # QA PR #35, FAIL-4: here-string `<<<` — перенаправление, а не начало here-doc. Общий
+    # сканер пропускает только первую позицию `<<<` и читает `<<x` как незакрытый here-doc;
+    # текст становился неопределённым, и `git <<<x push` проходил без разбора. Для поиска
+    # here-doc here-string заменяется пробелами той же длины (смещения сохраняются),
+    # токенизатор видит оператор `<<<`, и его снимает `_strip_segment_redirects`.
+    heredocs, uncertain_heredoc = parser._heredoc_spans(arithmetic_blanked.replace("<<<", "   "))
     shell_source = parser._mask_spans(command, heredocs)
     shell_source = parser._blank_ranges(shell_source, parser._comment_spans(shell_source))
 

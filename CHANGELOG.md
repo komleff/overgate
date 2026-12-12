@@ -47,6 +47,8 @@
   (`git >/dev/null push origin HEAD:main`, `git 2>&1 push origin main`,
   `gh pr >/dev/null merge 5` — блок). Оператор в кавычках остаётся аргументом; если
   кавычки в сегменте с `git`/`gh` не доказуемы, — отказ.
+  Here-string `<<<` в любом написании (`git <<<x push`, `git 0<<< x push`,
+  `gh pr <<<x merge 5`) больше не принимается за незакрытый here-doc.
 
 ### Changed (allow → block)
 
